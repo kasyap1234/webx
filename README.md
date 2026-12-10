@@ -109,7 +109,7 @@ Settings are `WEBX_*` environment variables. `~/.webx/config.toml` (or `$WEBX_CO
 | `WEBX_SEARCH_WEIGHTS` | Fusion weights JSON from `webx eval --fit` |
 | `WEBX_SEARCH_PROVIDER_TIMEOUT`, `WEBX_SEARCH_TIMEOUT` | Per-provider and overall search deadlines (defaults 4s / 10s) |
 | `WEBX_API_URL`, `WEBX_API_KEY` | Client: default `--api` target. Server: bootstrap admin key |
-| *Server:* `WEBX_BLOCK_PRIVATE`, `WEBX_ALLOW_DOMAINS`, `WEBX_DENY_DOMAINS` | Outbound target policy (default: block private ranges) |
+| *Server:* `WEBX_BLOCK_PRIVATE`, `WEBX_ALLOW_NAT64`, `WEBX_ALLOW_DOMAINS`, `WEBX_DENY_DOMAINS` | Outbound target policy (default: block private ranges) |
 | *Server:* `WEBX_RATE_RPM`, `WEBX_MAX_CONCURRENCY`, `WEBX_TRUSTED_PROXIES` | Per-IP rate (240/min), global in-flight cap, peers allowed to set `X-Forwarded-For` |
 | *Server:* `WEBX_CORS_ORIGINS`, `WEBX_METRICS_PUBLIC`, `WEBX_WEBHOOK_SECRET`, `WEBX_JOB_TTL`, `WEBX_TENANT_INDEX_MAX` | CORS allow-list; unauthenticated `/metrics`; default webhook HMAC key; finished-job retention (168h); per-tenant index handle cache |
 | `WEBX_LICENSE`, `WEBX_UPGRADE_URL` | Signed license file; where 402s point |

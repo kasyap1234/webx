@@ -23,7 +23,11 @@ import (
 )
 
 func main() {
-	d, err := parseConfig(os.Args[1:], config.OSEnv, os.Stderr)
+	get, fileKeys, path, ferr := config.OSLayered()
+	if ferr != nil {
+		fmt.Fprintf(os.Stderr, "webxd: config %s: %v\n", path, ferr)
+	}
+	d, err := parseConfig(os.Args[1:], get, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
@@ -31,7 +35,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "webxd:", err)
 		os.Exit(2)
 	}
-	for _, w := range boot.Warnings(config.EnvNames()) {
+	for _, w := range boot.Warnings(append(config.EnvNames(), fileKeys...)) {
 		fmt.Fprintln(os.Stderr, "webxd:", w)
 	}
 	if err := run(d); err != nil {

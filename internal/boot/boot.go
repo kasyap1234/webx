@@ -86,6 +86,7 @@ func licenseKey(b64 string) []byte {
 func Policy(c config.Config) *netguard.Policy {
 	return &netguard.Policy{
 		BlockPrivate: c.Security.BlockPrivate,
+		AllowNAT64:   c.Security.AllowNAT64,
 		Allow:        c.Security.AllowDomains,
 		Deny:         c.Security.DenyDomains,
 	}
@@ -106,7 +107,7 @@ func ServeOptions(c config.Config) serve.Options {
 		slog.Warn("webx: license rejected (running free tier)", "err", err)
 	}
 	ttl := c.Jobs.TTL
-	if ttl == 0 {
+	if ttl <= 0 {
 		ttl = -time.Second // serve: negative disables retention
 	}
 	return serve.Options{

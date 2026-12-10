@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 // Version is the build version reported in serverInfo. cmd/webx stamps it at
@@ -35,6 +36,12 @@ type Options struct {
 	// MaxConcurrent bounds simultaneously executing tool calls (default 32).
 	MaxConcurrent int
 	Warn          io.Writer // misconfiguration warnings; default os.Stderr
+	// Policy guards every outbound fetch/crawl/search/research request made
+	// by the default engines. nil (stdio) = unguarded.
+	Policy *netguard.Policy
+	// IndexFor names the local index file a request's searches read, keyed
+	// by the request context (per-tenant corpora). nil/"" = default index.
+	IndexFor func(context.Context) string
 }
 
 // Server is an MCP server instance. It is safe for concurrent use and holds
@@ -54,7 +61,7 @@ type serverInfo struct {
 
 // New builds a Server from opts.
 func New(o Options) *Server {
-	d := o.Deps.withDefaults()
+	d := o.Deps.withDefaults(DefaultDepsWith(o.Policy, o.IndexFor))
 	picked, unknown := selectTools(allTools(d), o.Tools)
 	if len(unknown) > 0 {
 		w := o.Warn
@@ -77,8 +84,7 @@ func New(o Options) *Server {
 	}
 }
 
-func (d Deps) withDefaults() Deps {
-	def := DefaultDeps()
+func (d Deps) withDefaults(def Deps) Deps {
 	if d.Search == nil {
 		d.Search = def.Search
 	}
@@ -140,11 +146,18 @@ func (ss *session) negotiated(v string) {
 }
 
 // begin registers a request so a later notifications/cancelled can find it.
-func (ss *session) begin(parent context.Context, id json.RawMessage) (context.Context, *inflightReq, func()) {
-	ctx, cancel := context.WithCancel(parent)
-	inf := &inflightReq{cancel: cancel}
+// ok is false when a request with the same id is already in flight: ids
+// must be unique per session, and sharing one would let either request's
+// cancel or completion hit the other.
+func (ss *session) begin(parent context.Context, id json.RawMessage) (ctx context.Context, inf *inflightReq, done func(), ok bool) {
 	key := string(bytes.TrimSpace(id))
 	ss.mu.Lock()
+	if _, dup := ss.inflight[key]; dup {
+		ss.mu.Unlock()
+		return nil, nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	inf = &inflightReq{cancel: cancel}
 	ss.inflight[key] = inf
 	ss.mu.Unlock()
 	return ctx, inf, func() {
@@ -152,7 +165,7 @@ func (ss *session) begin(parent context.Context, id json.RawMessage) (context.Co
 		delete(ss.inflight, key)
 		ss.mu.Unlock()
 		cancel()
-	}
+	}, true
 }
 
 // notification handles a client→server notification. Only cancellation has

@@ -1,6 +1,6 @@
 // License delivery: Resend email, or a KV mailbox spool when unconfigured.
 
-import { b64 } from "./verify.js";
+import { b64, eq } from "./verify.js";
 
 const MAILBOX_TTL_S = 60 * 60 * 24 * 30; // unsent licenses live 30d in KV
 const te = new TextEncoder();
@@ -37,7 +37,7 @@ Subscriptions renew the license automatically — each billing cycle emails a fr
 // GET /mailbox — lists + serves spooled licenses when Resend is unconfigured.
 export async function mailboxList(req, env) {
 	const auth = req.headers.get("Authorization") || "";
-	if (!env.ADMIN_TOKEN || auth !== `Bearer ${env.ADMIN_TOKEN}`) {
+	if (!env.ADMIN_TOKEN || !eq(auth, `Bearer ${env.ADMIN_TOKEN}`)) {
 		return Response.json({ error: "unauthorized" }, { status: 401 });
 	}
 	const key = new URL(req.url).searchParams.get("key");

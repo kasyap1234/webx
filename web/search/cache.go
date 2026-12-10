@@ -37,14 +37,14 @@ func cacheKey(req Request) string {
 		q = `"` + q + `"`
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%s\x00%s\x00%s",
+	fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%s\x00%s\x00%s\x00%s",
 		q, req.Num, req.Site,
 		strings.Join(req.Providers, ","),
 		req.After.Format("2006-01-02"), req.Before.Format("2006-01-02"),
 		req.Topic, req.Lang,
 		strings.Join(req.Domains, ","), strings.Join(req.ExcludeDomains, ","),
 		req.Semantic, req.Depth, req.Collection,
-		strings.Join(req.Sources, ","))
+		strings.Join(req.Sources, ","), req.IndexPath)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

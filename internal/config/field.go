@@ -87,6 +87,23 @@ func durField(dst *time.Duration, key, area, desc, def string, bareSeconds bool)
 	}
 }
 
+// retentionField is a duration where zero or negative both mean "keep
+// forever" (WEBX_JOB_TTL has always accepted either).
+func retentionField(dst *time.Duration, key, area, desc, def string) field {
+	return field{
+		Key: key, Area: area, Desc: desc, Default: def,
+		set: func(raw string) error {
+			d, err := parseDuration(raw, false)
+			if err != nil {
+				return err
+			}
+			*dst = d
+			return nil
+		},
+		show: func() string { return dst.String() },
+	}
+}
+
 func parseDuration(raw string, bareSeconds bool) (time.Duration, error) {
 	if bareSeconds {
 		if n, err := strconv.Atoi(raw); err == nil {

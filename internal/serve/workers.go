@@ -127,6 +127,23 @@ func (s *Server) dispatch(run *jobRun) {
 	}
 }
 
+// guard is deferred in every goroutine a job runner spawns: dispatch's own
+// recover cannot see their panics, and one bad page must not take the whole
+// server down. The job is failed like a panic in the runner itself.
+func (r *jobRun) guard() {
+	if rec := recover(); rec != nil {
+		slog.Error("webx worker: job goroutine panicked", "job", r.job.ID, "panic", rec)
+		r.fail(fmt.Sprintf("internal error: %v", rec))
+	}
+}
+
+// guardGo is guard for fan-out goroutines that have no job to fail.
+func guardGo(what string) {
+	if rec := recover(); rec != nil {
+		slog.Error("webx: goroutine panicked", "where", what, "panic", rec)
+	}
+}
+
 // keepLease heartbeats the claim until stopped. If the job is no longer
 // running (cancelled) it cancels the job context so runners stop promptly.
 func (r *jobRun) keepLease() (stop func()) {
@@ -197,8 +214,18 @@ func (r *jobRun) complete(webhook, secret string) {
 	}
 	fresh, done := r.finalContext()
 	defer done()
-	if _, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Completed, ""); err != nil {
+	ok, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Completed, "")
+	if err != nil {
 		slog.Error("webx worker: finish failed", "job", r.job.ID, "err", err)
+		return
+	}
+	if !ok {
+		// Finish refuses a cancelled job (still notify) or a lost lease
+		// (another worker owns the job and will notify).
+		j, err := r.s.store.GetJob(fresh, r.job.ID)
+		if err != nil || j.Status != store.Cancelled {
+			return
+		}
 	}
 	if webhook != "" {
 		r.s.hooks.Fire(webhook, r.job.ID, secret)
@@ -326,7 +353,12 @@ func (s *Server) runBatch(run *jobRun) {
 			defer wg.Done()
 			for u := range urls {
 				if run.ctx.Err() == nil && !run.userCancelled() {
-					s.batchOne(run, p.Options, u)
+					// Per URL, so a panic never kills the worker and
+					// leaves the feeder blocked on an unread channel.
+					func() {
+						defer run.guard()
+						s.batchOne(run, p.Options, u)
+					}()
 				}
 			}
 		}()

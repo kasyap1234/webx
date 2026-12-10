@@ -64,19 +64,20 @@ func (c *Config) schema() []field {
 		strField(&c.Server.UpgradeURL, "WEBX_UPGRADE_URL", "Server", "Where 402 responses send users to buy a license.", "", httpURL),
 		strField(&c.Server.WebhookSecret, "WEBX_WEBHOOK_SECRET", "Server", "Default HMAC secret for job webhooks.", "", nil).secret(),
 		listField(&c.Server.CORSOrigins, "WEBX_CORS_ORIGINS", "Server", "Allowed browser origins, comma-separated or *; empty = CORS off.", false, nil),
-		intField(&c.Server.RateRPM, "WEBX_RATE_RPM", "Server", "Per-client requests per minute.", 240, 1),
+		intField(&c.Server.RateRPM, "WEBX_RATE_RPM", "Server", "Per-client requests per minute (0 = default).", 240, 0),
 		intField(&c.Server.MaxConcurrency, "WEBX_MAX_CONCURRENCY", "Server", "Global in-flight request cap (0 = unlimited).", 0, 0),
 		intField(&c.Server.TenantIndexMax, "WEBX_TENANT_INDEX_MAX", "Server", "Max per-tenant indexes kept open.", 64, 1),
 
 		// ── Security ──
 		boolField(&c.Security.BlockPrivate, "WEBX_BLOCK_PRIVATE", "Security", "Refuse private/loopback/link-local targets (SSRF guard). Set 0 for intranet use.", true),
+		boolField(&c.Security.AllowNAT64, "WEBX_ALLOW_NAT64", "Security", "Allow NAT64 64:ff9b::/96 targets whose embedded IPv4 is public.", false),
 		listField(&c.Security.AllowDomains, "WEBX_ALLOW_DOMAINS", "Security", "When set, only these domains (and subdomains) may be fetched.", true, domain),
 		listField(&c.Security.DenyDomains, "WEBX_DENY_DOMAINS", "Security", "Domains (and subdomains) that are never fetched.", true, domain),
 		strField(&c.Security.License, "WEBX_LICENSE", "Security", "License file path or inline license JSON (default ~/.webx/license.json).", "", nil).secret(),
 		strField(&c.Security.LicensePubKey, "WEBX_LICENSE_PUBKEY", "Security", "Override the license verification key (base64 Ed25519; dev/testing).", "", ed25519PubKey),
 
 		// ── Jobs / daemon ──
-		durField(&c.Jobs.TTL, "WEBX_JOB_TTL", "Jobs", "Finished-job retention; 0 disables the sweep.", "168h", false),
+		retentionField(&c.Jobs.TTL, "WEBX_JOB_TTL", "Jobs", "Finished-job retention; 0 (or negative) disables the sweep.", "168h"),
 		strField(&c.Jobs.Addr, "WEBXD_ADDR", "Jobs", "webxd listen address.", ":8080", nil),
 		strField(&c.Jobs.Store, "WEBXD_STORE", "Jobs", "webxd job store: pg | sqlite.", "pg", oneOf("pg", "postgres", "sqlite")),
 		strField(&c.Jobs.DSN, "WEBXD_DSN", "Jobs", "webxd store DSN: postgres://… or a sqlite file path.", "", nil).secret(),

@@ -93,6 +93,7 @@ func (s *Server) runExtractJob(run *jobRun) {
 		go func(u string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer run.guard()
 			s.extractOne(run, p, u)
 		}(u)
 	}
@@ -392,6 +393,7 @@ func (s *Server) agentExtract(ctx context.Context, owner string, req agentReq, c
 		go func(u string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer guardGo("agent read")
 			ans, src := s.agentRead(ctx, owner, req, u)
 			mu.Lock()
 			answers = append(answers, ans)

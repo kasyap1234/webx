@@ -281,6 +281,25 @@ func TestInvalidConfigDoesNotBlockRepairCommands(t *testing.T) {
 	}
 }
 
+// Regression: a flag's value must not be mistaken for the command name.
+func TestRepairCommandSkipsFlagValues(t *testing.T) {
+	for args, want := range map[string]bool{
+		"config":                  true,
+		"-f json config":          true,
+		"--format json init":      true,
+		"--api http://x config":   true,
+		"--format=json config":    true,
+		"-f json scrape http://x": false,
+		"--api http://x scrape u": false,
+		"scrape config":           false,
+		"":                        false,
+	} {
+		if got := repairCommand(strings.Fields(args)); got != want {
+			t.Errorf("repairCommand(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
 func TestUnknownEnvKeyWarns(t *testing.T) {
 	t.Setenv("WEBX_LLM_BASEE", "http://x")
 	code, _, errs := runCLI(t, "config")

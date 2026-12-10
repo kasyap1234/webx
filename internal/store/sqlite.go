@@ -264,8 +264,13 @@ func (s *SQLite) ClaimJob(ctx context.Context, lease time.Duration) (*Job, error
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE jobs SET status='running', lease_until=?, lease_token=lease_token+1, updated_at=? WHERE id=?`,
+		`UPDATE jobs SET status='running', lease_until=?, lease_token=lease_token+1, updated_at=?, done=0 WHERE id=?`,
 		now.Add(lease).Unix(), now.Unix(), id); err != nil {
+		return nil, err
+	}
+	// A reclaimed job restarts from scratch: drop what the crashed worker
+	// stored (a queued job has none), so done and job_pages stay in step.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM job_pages WHERE job_id=?`, id); err != nil {
 		return nil, err
 	}
 	j, err := scanSQLiteJob(tx.QueryRowContext(ctx, `SELECT `+sqliteJobCols+` FROM jobs WHERE id=?`, id))

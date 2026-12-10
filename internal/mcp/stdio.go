@@ -61,7 +61,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 		// Register inline too, so a cancel arriving right behind the request
 		// always finds it.
-		rctx, inf, done := ss.begin(ctx, req.ID)
+		rctx, inf, done, ok := ss.begin(ctx, req.ID)
+		if !ok {
+			out.write(errResp(req.ID, codeInvalidRequest, "duplicate in-flight request id", nil))
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

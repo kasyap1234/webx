@@ -1,6 +1,7 @@
 package search
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -45,5 +46,26 @@ func TestCacheKeyExact(t *testing.T) {
 	c := Request{Query: `"exact phrase"`, Num: 10, Exact: true}
 	if cacheKey(a) != cacheKey(c) {
 		t.Error("pre-quoted exact query should key identically")
+	}
+}
+
+func TestCacheKeyIndexPath(t *testing.T) {
+	a := Request{Query: "q", Num: 10, IndexPath: "/a.db"}
+	b := Request{Query: "q", Num: 10, IndexPath: "/b.db"}
+	if cacheKey(a) == cacheKey(b) || cacheKey(a) == cacheKey(Request{Query: "q", Num: 10}) {
+		t.Error("index path must partition the cache")
+	}
+}
+
+func TestResolveIndexPath(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/t.db"
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range resolve(Request{Providers: []string{"index"}, IndexPath: path, Collection: "other"}) {
+		if li, ok := p.(*localIndex); !ok || li.path != path {
+			t.Fatalf("provider %#v, want localIndex at %s", p, path)
+		}
 	}
 }

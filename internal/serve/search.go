@@ -72,8 +72,23 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Collections open arbitrary ~/.webx/index-<name>.db files, so only
+	// admins may name one; everyone else searches their own tenant index.
+	if req.Collection != "" && !s.canManage(r) {
+		writeErr(w, http.StatusForbidden, "collection requires an admin key")
+		return
+	}
+	idxPath, ok := indexPath(ownerID(r))
+	if !ok {
+		writeErr(w, http.StatusForbidden, "no index for this key")
+		return
+	}
+	if req.Collection != "" {
+		idxPath = "" // admin-chosen corpus; Collection resolves it
+	}
 	resp := s.searchWeb(r.Context(), search.Request{
-		Query: req.Query, Num: req.Limit, Providers: req.Providers,
+		IndexPath: idxPath,
+		Query:     req.Query, Num: req.Limit, Providers: req.Providers,
 		Site: req.Site, Scrape: scrape, ScrapeChars: req.ScrapeChars,
 		HighlightsOnly: highlightsOnly, Rerank: req.Rerank, Answer: req.Answer,
 		Domains: req.Domains, ExcludeDomains: req.ExcludeDomains,
@@ -172,8 +187,14 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 	if num <= 0 {
 		num = 5
 	}
+	idxPath, ok := indexPath(ownerID(r))
+	if !ok {
+		writeErr(w, http.StatusForbidden, "no index for this key")
+		return
+	}
 	resp := s.searchWeb(r.Context(), search.Request{
-		Query: req.Query, Num: num, Providers: req.Providers,
+		IndexPath: idxPath,
+		Query:     req.Query, Num: num, Providers: req.Providers,
 		Domains: req.Domains, Scrape: true, ScrapeChars: 8000,
 	})
 

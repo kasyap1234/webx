@@ -109,25 +109,35 @@ func (s *SQLite) KeyByHash(ctx context.Context, hash string) (*APIKey, error) {
 }
 
 func (s *SQLite) UpdateKey(ctx context.Context, id string, mutate func(*APIKey)) error {
-	rows, err := s.ListKeys(ctx)
-	if err != nil {
-		return err
-	}
-	var k *APIKey
-	for _, r := range rows {
-		if r.ID == id {
-			k = r
-			break
+	// Compare-and-swap on the values read, retrying if a concurrent PATCH
+	// landed in between — a plain read-modify-write would drop its change.
+	for range casAttempts {
+		rows, err := s.ListKeys(ctx)
+		if err != nil {
+			return err
+		}
+		var k *APIKey
+		for _, r := range rows {
+			if r.ID == id {
+				k = r
+				break
+			}
+		}
+		if k == nil {
+			return sql.ErrNoRows
+		}
+		old := *k
+		mutate(k)
+		ok, err := affected(s.db.ExecContext(ctx,
+			`UPDATE api_keys SET name=?, role=?, rpm=?, concurrency=?, monthly_units=?, disabled=?
+			 WHERE id=? AND name=? AND role=? AND rpm=? AND concurrency=? AND monthly_units=? AND disabled=?`,
+			k.Name, k.Role, k.RPM, k.Concurrency, k.MonthlyUnits, boolInt(k.Disabled),
+			id, old.Name, old.Role, old.RPM, old.Concurrency, old.MonthlyUnits, boolInt(old.Disabled)))
+		if err != nil || ok {
+			return err
 		}
 	}
-	if k == nil {
-		return sql.ErrNoRows
-	}
-	mutate(k)
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE api_keys SET name=?, role=?, rpm=?, concurrency=?, monthly_units=?, disabled=? WHERE id=?`,
-		k.Name, k.Role, k.RPM, k.Concurrency, k.MonthlyUnits, boolInt(k.Disabled), id)
-	return err
+	return ErrContended
 }
 
 func (s *SQLite) DeleteKey(ctx context.Context, id string) error {
@@ -252,16 +262,25 @@ func (s *SQLite) GetSchedule(ctx context.Context, id string) (*Schedule, error) 
 }
 
 func (s *SQLite) UpdateSchedule(ctx context.Context, id string, mutate func(*Schedule)) error {
-	sc, err := s.GetSchedule(ctx, id)
-	if err != nil {
-		return err
+	// Compare-and-swap on next_run: the scheduler's ClaimSchedule always moves
+	// it, so a lost race is detected and retried instead of reverting it.
+	for range casAttempts {
+		sc, err := s.GetSchedule(ctx, id)
+		if err != nil {
+			return err
+		}
+		observed := sc.NextRun
+		mutate(sc)
+		ok, err := affected(s.db.ExecContext(ctx,
+			`UPDATE schedules SET name=?,cron=?,timezone=?,action=?,params=?,webhook=?,enabled=?,next_run=?,last_run=?
+			 WHERE id=? AND next_run=?`,
+			sc.Name, sc.Cron, sc.Timezone, sc.Action, string(sc.Params), sc.Webhook,
+			boolInt(sc.Enabled), sc.NextRun.Unix(), sc.LastRun.Unix(), id, observed.Unix()))
+		if err != nil || ok {
+			return err
+		}
 	}
-	mutate(sc)
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE schedules SET name=?,cron=?,timezone=?,action=?,params=?,webhook=?,enabled=?,next_run=?,last_run=? WHERE id=?`,
-		sc.Name, sc.Cron, sc.Timezone, sc.Action, string(sc.Params), sc.Webhook,
-		boolInt(sc.Enabled), sc.NextRun.Unix(), sc.LastRun.Unix(), id)
-	return err
+	return ErrContended
 }
 
 func (s *SQLite) ClaimSchedule(ctx context.Context, id string, observed, next, firedAt time.Time) (bool, error) {

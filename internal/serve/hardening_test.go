@@ -17,6 +17,7 @@ import (
 	"github.com/kasyap1234/webx/web/fetch"
 	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/netguard"
+	"github.com/kasyap1234/webx/web/search"
 )
 
 const (
@@ -631,5 +632,32 @@ func TestChangeTrackReadsAndWritesSameKey(t *testing.T) {
 	}
 	if got := s.changeTrack(httptest.NewRequest("POST", "/scrape", nil), doc)["change_status"]; got != "same" {
 		t.Fatalf("second run = %v, lookup and store keys disagree", got)
+	}
+}
+
+// Regression: a member key must not read another corpus through /search —
+// no collection, and the index provider is pinned to the caller's own file.
+func TestSearchPinsTenantIndex(t *testing.T) {
+	e := newTenantEnv(t)
+	key, id := e.mint(t, "a")
+	var got search.Request
+	stubSearch(t, func(_ context.Context, req search.Request) *search.Response {
+		got = req
+		return &search.Response{}
+	})
+	if code, _ := e.do(t, "POST", "/search", `{"query":"q","collection":"secret"}`, key); code != http.StatusForbidden {
+		t.Fatalf("member collection = %d, want 403", code)
+	}
+	if code, out := e.do(t, "POST", "/search", `{"query":"q"}`, key); code != 200 {
+		t.Fatalf("member search = %d %v", code, out)
+	}
+	if want, _ := indexPath(id); got.IndexPath != want || got.Collection != "" {
+		t.Fatalf("IndexPath=%q Collection=%q, want %q", got.IndexPath, got.Collection, want)
+	}
+	if code, _ := e.do(t, "POST", "/search", `{"query":"q","collection":"shared"}`, "master"); code != 200 {
+		t.Fatalf("admin collection = %d", code)
+	}
+	if got.Collection != "shared" || got.IndexPath != "" {
+		t.Fatalf("admin: Collection=%q IndexPath=%q", got.Collection, got.IndexPath)
 	}
 }

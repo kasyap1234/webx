@@ -63,6 +63,9 @@ func TestServeOptionsJobRetention(t *testing.T) {
 	if ttl := ServeOptions(load(t, map[string]string{"WEBX_JOB_TTL": "0"})).JobTTL; ttl >= 0 {
 		t.Fatalf("WEBX_JOB_TTL=0 must disable retention, got %v", ttl)
 	}
+	if ttl := ServeOptions(load(t, map[string]string{"WEBX_JOB_TTL": "-1h"})).JobTTL; ttl >= 0 {
+		t.Fatalf("negative WEBX_JOB_TTL must disable retention, got %v", ttl)
+	}
 	if ttl := ServeOptions(load(t, nil)).JobTTL; ttl <= 0 {
 		t.Fatalf("default retention must be positive, got %v", ttl)
 	}

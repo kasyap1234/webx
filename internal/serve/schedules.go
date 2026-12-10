@@ -79,6 +79,19 @@ func (s *Server) schedulesCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Action == "batch" {
+		// Same session-name rules as POST /batch: the name later becomes a
+		// cookie-jar path component.
+		var bp struct {
+			Options scrapeReq `json:"options"`
+		}
+		if json.Unmarshal(req.Params, &bp) == nil {
+			if err := bp.Options.validateSessions(); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
 	if len(req.Params) == 0 {
 		req.Params = json.RawMessage(`{}`)
 	}
@@ -148,8 +161,11 @@ func (s *Server) schedulesPatch(w http.ResponseWriter, r *http.Request) {
 		sc.Name = *req.Name
 	}
 	rescheduled := req.Cron != nil || req.Timezone != nil
-	next := sc.NextRun
-	if rescheduled || (req.Enabled != nil && sc.Enabled) {
+	// next stays zero unless the patch moves the schedule: writing back the
+	// NextRun read above would undo a tick the scheduler fired meanwhile.
+	var next time.Time
+	setNext := rescheduled || (req.Enabled != nil && sc.Enabled)
+	if setNext {
 		if next, err = nextRun(sc.Cron, sc.Timezone, time.Now()); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -163,7 +179,9 @@ func (s *Server) schedulesPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.store.UpdateSchedule(r.Context(), id, func(u *store.Schedule) {
 		u.Enabled, u.Cron, u.Timezone, u.Name = sc.Enabled, sc.Cron, sc.Timezone, sc.Name
-		u.NextRun = next
+		if setNext {
+			u.NextRun = next
+		}
 	})
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "schedule not found")

@@ -32,7 +32,14 @@ function fakeDB() {
 }
 function fakeKV() {
 	const m = new Map();
-	return { m, put: async (k, v) => void m.set(k, v), get: async (k) => m.get(k) ?? null };
+	return {
+		m,
+		put: async (k, v) => void m.set(k, v),
+		get: async (k) => m.get(k) ?? null,
+		list: async ({ prefix = "" } = {}) => ({
+			keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })),
+		}),
+	};
 }
 
 const mkEnv = (over = {}) => ({
@@ -67,6 +74,17 @@ test("rejects bad signature", async () => {
 		method: "POST", headers: { "Stripe-Signature": "t=1,v1=00" }, body: "{}",
 	});
 	assert.equal((await worker.fetch(req, mkEnv(), ctx)).status, 401);
+});
+
+test("mailbox listing needs the exact admin token", async () => {
+	const env = mkEnv({ ADMIN_TOKEN: "s3cret" });
+	const get = (auth) => worker.fetch(
+		new Request("https://x/mailbox", { headers: auth ? { Authorization: auth } : {} }), env, ctx);
+	assert.equal((await get()).status, 401);
+	assert.equal((await get("Bearer s3cre")).status, 401);
+	assert.equal((await get("Bearer s3cret!")).status, 401);
+	assert.equal((await get("Bearer s3cret")).status, 200);
+	assert.equal((await worker.fetch(new Request("https://x/mailbox"), mkEnv(), ctx)).status, 401);
 });
 
 test("paid renewal issues a license into the mailbox, once", async () => {

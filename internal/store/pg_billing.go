@@ -102,25 +102,35 @@ func (p *Postgres) KeyByHash(ctx context.Context, hash string) (*APIKey, error) 
 }
 
 func (p *Postgres) UpdateKey(ctx context.Context, id string, mutate func(*APIKey)) error {
-	all, err := p.ListKeys(ctx)
-	if err != nil {
-		return err
-	}
-	var k *APIKey
-	for _, r := range all {
-		if r.ID == id {
-			k = r
-			break
+	// Compare-and-swap on the values read, retrying if a concurrent PATCH
+	// landed in between — a plain read-modify-write would drop its change.
+	for range casAttempts {
+		all, err := p.ListKeys(ctx)
+		if err != nil {
+			return err
+		}
+		var k *APIKey
+		for _, r := range all {
+			if r.ID == id {
+				k = r
+				break
+			}
+		}
+		if k == nil {
+			return sql.ErrNoRows
+		}
+		old := *k
+		mutate(k)
+		ok, err := affected(p.db.ExecContext(ctx,
+			`UPDATE api_keys SET name=$1, role=$2, rpm=$3, concurrency=$4, monthly_units=$5, disabled=$6
+			 WHERE id=$7 AND name=$8 AND role=$9 AND rpm=$10 AND concurrency=$11 AND monthly_units=$12 AND disabled=$13`,
+			k.Name, k.Role, k.RPM, k.Concurrency, k.MonthlyUnits, k.Disabled,
+			id, old.Name, old.Role, old.RPM, old.Concurrency, old.MonthlyUnits, old.Disabled))
+		if err != nil || ok {
+			return err
 		}
 	}
-	if k == nil {
-		return sql.ErrNoRows
-	}
-	mutate(k)
-	_, err = p.db.ExecContext(ctx,
-		`UPDATE api_keys SET name=$1, role=$2, rpm=$3, concurrency=$4, monthly_units=$5, disabled=$6 WHERE id=$7`,
-		k.Name, k.Role, k.RPM, k.Concurrency, k.MonthlyUnits, k.Disabled, id)
-	return err
+	return ErrContended
 }
 
 func (p *Postgres) DeleteKey(ctx context.Context, id string) error {
@@ -243,20 +253,29 @@ func (p *Postgres) GetSchedule(ctx context.Context, id string) (*Schedule, error
 }
 
 func (p *Postgres) UpdateSchedule(ctx context.Context, id string, mutate func(*Schedule)) error {
-	sc, err := p.GetSchedule(ctx, id)
-	if err != nil {
-		return err
+	// Compare-and-swap on next_run: the scheduler's ClaimSchedule always moves
+	// it, so a lost race is detected and retried instead of reverting it.
+	for range casAttempts {
+		sc, err := p.GetSchedule(ctx, id)
+		if err != nil {
+			return err
+		}
+		observed := sc.NextRun
+		mutate(sc)
+		var last any
+		if !sc.LastRun.IsZero() {
+			last = sc.LastRun
+		}
+		ok, err := affected(p.db.ExecContext(ctx,
+			`UPDATE schedules SET name=$1,cron=$2,timezone=$3,action=$4,params=$5,webhook=$6,enabled=$7,next_run=$8,last_run=$9
+			 WHERE id=$10 AND next_run=$11`,
+			sc.Name, sc.Cron, sc.Timezone, sc.Action, sc.Params, sc.Webhook,
+			sc.Enabled, sc.NextRun, last, id, observed))
+		if err != nil || ok {
+			return err
+		}
 	}
-	mutate(sc)
-	var last any
-	if !sc.LastRun.IsZero() {
-		last = sc.LastRun
-	}
-	_, err = p.db.ExecContext(ctx,
-		`UPDATE schedules SET name=$1,cron=$2,timezone=$3,action=$4,params=$5,webhook=$6,enabled=$7,next_run=$8,last_run=$9 WHERE id=$10`,
-		sc.Name, sc.Cron, sc.Timezone, sc.Action, sc.Params, sc.Webhook,
-		sc.Enabled, sc.NextRun, last, id)
-	return err
+	return ErrContended
 }
 
 func (p *Postgres) ClaimSchedule(ctx context.Context, id string, observed, next, firedAt time.Time) (bool, error) {

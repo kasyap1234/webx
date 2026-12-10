@@ -129,6 +129,10 @@ func (s *Server) keysPatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON")
 		return
 	}
+	if req.Role != nil && *req.Role != "member" && *req.Role != "admin" {
+		writeErr(w, http.StatusBadRequest, "role must be member|admin")
+		return
+	}
 	if req.Role != nil && *req.Role == "admin" && !s.license.Allows(license.FeatRBAC) {
 		s.writeLicenseErr(w, "admin roles require a license (rbac)")
 		return

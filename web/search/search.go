@@ -59,6 +59,9 @@ type Request struct {
 	// Collection names a non-default local-index corpus
 	// (~/.webx/index-<name>.db). "" = the default index.
 	Collection string
+	// IndexPath pins the "index" provider to one index file and overrides
+	// Collection. Multi-tenant servers set it to the caller's own index.
+	IndexPath string
 	// ProviderTimeout caps each provider call and Timeout the whole fan-out;
 	// 0 -> WEBX_SEARCH_PROVIDER_TIMEOUT / WEBX_SEARCH_TIMEOUT, then 4s / 10s.
 	ProviderTimeout time.Duration
@@ -142,6 +145,14 @@ func Available() []string {
 	return names
 }
 
+// indexFile is the local-index file the request searches.
+func (r Request) indexFile() string {
+	if r.IndexPath != "" {
+		return r.IndexPath
+	}
+	return index.PathFor(r.Collection)
+}
+
 // resolve returns the provider set for a request. Defaults are the free,
 // key-less providers plus brave when an API key is configured; req.Depth
 // widens ("advanced") or narrows ("fast") the fan-out.
@@ -151,7 +162,7 @@ func resolve(req Request) []Provider {
 		// Defaults: free, reliable providers. reddit/gh stay opt-in due to
 		// unauthenticated rate limits; searxng/brave join when configured.
 		names = []string{"ddg", "hn", "so", "wiki"}
-		if index.Exists(index.PathFor(req.Collection)) {
+		if index.Exists(req.indexFile()) {
 			names = append([]string{"index"}, names...)
 		}
 		if len(searxngBases()) > 0 {
@@ -166,7 +177,7 @@ func resolve(req Request) []Provider {
 		// Lowest-latency fan-out: the local index plus the single fastest
 		// upstream. For chatty agents that would rather re-query than wait.
 		names = []string{"ddg"}
-		if index.Exists(index.PathFor(req.Collection)) {
+		if index.Exists(req.indexFile()) {
 			names = append([]string{"index"}, names...)
 		}
 	case "advanced":
@@ -205,8 +216,8 @@ func resolve(req Request) []Provider {
 	}
 	var ps []Provider
 	for _, n := range names {
-		if n == "index" && req.Collection != "" {
-			ps = append(ps, &localIndex{path: index.PathFor(req.Collection)})
+		if n == "index" && (req.Collection != "" || req.IndexPath != "") {
+			ps = append(ps, &localIndex{path: req.indexFile()})
 			continue
 		}
 		if make, ok := registry[n]; ok {

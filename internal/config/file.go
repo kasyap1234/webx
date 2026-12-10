@@ -52,8 +52,30 @@ func Layer(env func(string) string, file map[string]string) func(string) string 
 		if v := env(key); v != "" {
 			return v
 		}
-		return file[key]
+		if v, ok := file[key]; ok {
+			return v
+		}
+		// File keys are normalised to WEBX_*; settings outside that
+		// namespace (WEBXD_*, POLAR_*, ...) are found by their bare name.
+		if !strings.HasPrefix(key, "WEBX_") || strings.HasPrefix(key, "WEBXD_") {
+			return file["WEBX_"+key]
+		}
+		return ""
 	}
+}
+
+// OSLayered is the standard startup lookup for every binary: the process
+// environment over the config file ($WEBX_CONFIG or ~/.webx/config.toml).
+// fileKeys are the file's keys (for typo warnings); a broken file yields
+// whatever parsed plus a non-nil err the caller should warn about, never a
+// reason to refuse to start.
+func OSLayered() (get func(string) string, fileKeys []string, path string, err error) {
+	path = FilePath(OSEnv)
+	file, err := ReadFile(path)
+	for k := range file {
+		fileKeys = append(fileKeys, k)
+	}
+	return Layer(OSEnv, file), fileKeys, path, err
 }
 
 // ParseFile reads flat `key = value` lines. Blank lines, # comments and

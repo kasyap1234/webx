@@ -123,6 +123,12 @@ type Store interface {
 // ErrNoJob is returned by ClaimJob when the queue is empty.
 var ErrNoJob = errors.New("store: no queued job")
 
+// ErrContended reports an Update* that kept losing to concurrent writers.
+var ErrContended = errors.New("store: concurrent update, retry")
+
+// casAttempts bounds the read-mutate-compare-and-swap loops in Update*.
+const casAttempts = 5
+
 // ErrLeaseLost is returned by fenced writes whose token is no longer the
 // job's current claim.
 var ErrLeaseLost = errors.New("store: job lease lost")
