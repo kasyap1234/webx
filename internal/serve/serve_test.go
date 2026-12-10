@@ -114,7 +114,7 @@ func TestBatchJobRuns(t *testing.T) {
 		t.Fatalf("job = %+v", job)
 	}
 	// Claim + run inline (worker path without the goroutine loop)
-	claimed, err := st.ClaimJob(context.Background())
+	claimed, err := st.ClaimJob(context.Background(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestSearchFiltersPassthrough(t *testing.T) {
 	if !got.Exact || !got.HighlightsOnly || !got.AutoRender || !got.Browser || !got.Semantic {
 		t.Fatalf("flags lost: %+v", got)
 	}
-	if got.Topic != "news" || got.Lang != "fr" || got.Session != "s1" || got.ScrapeChars != 100 {
+	if got.Topic != "news" || got.Lang != "fr" || got.Session != "anon_s1" || got.ScrapeChars != 100 {
 		t.Fatalf("fields lost: %+v", got)
 	}
 }
