@@ -21,7 +21,6 @@ var mapCmd = &cobra.Command{
 
 var (
 	mLimit      int
-	mFormat     string
 	mSearch     string
 	mSubdomains bool
 	mNoSitemap  bool
@@ -37,7 +36,9 @@ func runMap(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parse %q: %w", args[0], err)
 	}
 	var urls []string
-	if mNoSitemap {
+	if c := apiClient(); c != nil {
+		urls, err = c.Map(cmd.Context(), rawurl, mLimit)
+	} else if mNoSitemap {
 		urls, err = fetch.MapLinks(cmd.Context(), base, mLimit, mSubdomains, fetch.Fetch)
 	} else {
 		urls, err = index.DiscoverURLs(cmd.Context(), base, mLimit)
@@ -55,18 +56,18 @@ func runMap(cmd *cobra.Command, args []string) error {
 		}
 		out = append(out, l)
 	}
-	switch mFormat {
+	switch format {
 	case "json":
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{"site": base.Host, "urls": out})
-	case "md", "markdown":
+	case "text":
 		for _, u := range out {
 			fmt.Fprintln(cmd.OutOrStdout(), u)
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown --format %q (want md|json)", mFormat)
+		return fmt.Errorf("unknown --format %q (want text|json)", format)
 	}
 }
 
@@ -242,7 +243,6 @@ var (
 	xPrompt string
 	xCSS    string
 	xType   string
-	xFormat string
 )
 
 func runExtract(cmd *cobra.Command, args []string) error {

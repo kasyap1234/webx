@@ -2,6 +2,8 @@
 # them. goreleaser dockers_v2 lays the context out as $TARGETPLATFORM/<binary>.
 # For the source-build image (no release artifacts), see Dockerfile.
 FROM alpine:3.21
+# MCP Registry ownership proof: must match "name" in mcp/server.json.
+LABEL io.modelcontextprotocol.server.name="io.github.kasyap1234/webx"
 RUN apk add --no-cache ca-certificates
 ARG TARGETPLATFORM
 COPY ${TARGETPLATFORM}/webx ${TARGETPLATFORM}/webxd /usr/local/bin/

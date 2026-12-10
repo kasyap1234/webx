@@ -174,7 +174,7 @@ func runScrape(cmd *cobra.Command, args []string) error {
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		return enc.Encode(doc)
-	case "md", "markdown":
+	case "text":
 		if doc.Truncated {
 			fmt.Fprintf(cmd.ErrOrStderr(), "webx: output truncated to %d chars\n", maxChars)
 		}
@@ -192,6 +192,6 @@ func runScrape(cmd *cobra.Command, args []string) error {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), doc.Markdown)
 		return err
 	default:
-		return fmt.Errorf("unknown --format %q (want md|json)", format)
+		return fmt.Errorf("unknown --format %q (want text|json)", format)
 	}
 }
