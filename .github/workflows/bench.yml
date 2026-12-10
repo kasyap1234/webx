@@ -1,0 +1,129 @@
+name: bench
+
+# Nightly throughput + public QA benchmarks. Results are always uploaded as
+# artifacts; the dated row in bench/HISTORY.md is committed back to main only
+# when the BENCH_PUSH_TOKEN secret is configured (a fine-grained PAT with
+# contents:write, so the push can bypass branch protection if you need it to).
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      qa_limit:
+        description: "Questions per QA dataset (evenly spaced sample)"
+        default: "100"
+      pages:
+        description: "Pages per throughput concurrency level"
+        default: "1000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+# Third-party actions are pinned by full commit SHA (tag in the comment).
+env:
+  QA_LIMIT: ${{ inputs.qa_limit || '100' }}
+  PAGES: ${{ inputs.pages || '1000' }}
+
+jobs:
+  throughput:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with: { go-version-file: go.mod }
+      # Hermetic: loopback synthetic corpus, no external network involved.
+      - run: |
+          mkdir -p results
+          go run ./bench throughput -pages "$PAGES" \
+            -out results/throughput.json -md results/throughput.md
+      - run: cat results/throughput.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: throughput
+          path: results/
+          if-no-files-found: error
+
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [simpleqa, freshqa, frames]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with: { go-version-file: go.mod }
+      - name: start SearXNG
+        run: |
+          docker compose up -d searxng
+          for i in $(seq 1 60); do
+            if curl -fsS 'http://127.0.0.1:8888/search?q=test&format=json' >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs searxng
+          echo "searxng did not become ready" >&2
+          exit 1
+      - run: go build -o webx ./cmd/webx
+      - name: fetch ${{ matrix.dataset }}
+        run: scripts/bench/fetch-datasets.sh ${{ matrix.dataset }}
+      - name: run ${{ matrix.dataset }}
+        env:
+          WEBX_SEARXNG_URL: http://127.0.0.1:8888
+          DATASET: ${{ matrix.dataset }}
+        run: |
+          mkdir -p results
+          src="eval/datasets/${DATASET}.jsonl"
+          total=$(wc -l < "$src")
+          step=$(( total / QA_LIMIT )); [ "$step" -ge 1 ] || step=1
+          awk -v s="$step" '(NR-1) % s == 0' "$src" | head -n "$QA_LIMIT" > "results/${DATASET}-input.jsonl"
+          ./webx eval --bench "results/${DATASET}-input.jsonl" --k 10 --workers 4 \
+            --providers searxng --json > "results/qa-${DATASET}.json"
+          jq -r '"\(env.DATASET): \(.answered)/\(.questions) answer-in-top-10 (\(.errors) retrieval errors)"' \
+            "results/qa-${DATASET}.json" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: docker compose down -v
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-${{ matrix.dataset }}
+          path: results/qa-${{ matrix.dataset }}.json
+          if-no-files-found: error
+
+  history:
+    needs: [throughput, qa]
+    # Still record a row if one QA dataset failed; throughput is mandatory.
+    if: ${{ !cancelled() && needs.throughput.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAS_PUSH_TOKEN: ${{ secrets.BENCH_PUSH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: results
+          merge-multiple: true
+      - run: scripts/bench/append-history.sh results bench/HISTORY.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: history
+          path: bench/HISTORY.md
+      - name: commit HISTORY.md
+        if: env.HAS_PUSH_TOKEN == 'true' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.BENCH_PUSH_TOKEN }}
+        run: |
+          git config user.name "webx-bot"
+          git config user.email "bot@kasyap1234.github.io"
+          git add bench/HISTORY.md
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -m "bench: nightly $(date -u +%F)"
+          git pull --rebase "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
+          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
