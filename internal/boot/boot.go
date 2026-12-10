@@ -86,6 +86,7 @@ func licenseKey(b64 string) []byte {
 func Policy(c config.Config) *netguard.Policy {
 	return &netguard.Policy{
 		BlockPrivate: c.Security.BlockPrivate,
+		AllowNAT64:   c.Security.AllowNAT64,
 		Allow:        c.Security.AllowDomains,
 		Deny:         c.Security.DenyDomains,
 	}

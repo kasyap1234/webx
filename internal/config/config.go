@@ -107,6 +107,7 @@ type Server struct {
 // Security configures the outbound-target policy and licensing.
 type Security struct {
 	BlockPrivate  bool
+	AllowNAT64    bool
 	AllowDomains  []string
 	DenyDomains   []string
 	License       string

@@ -70,6 +70,7 @@ func (c *Config) schema() []field {
 
 		// ── Security ──
 		boolField(&c.Security.BlockPrivate, "WEBX_BLOCK_PRIVATE", "Security", "Refuse private/loopback/link-local targets (SSRF guard). Set 0 for intranet use.", true),
+		boolField(&c.Security.AllowNAT64, "WEBX_ALLOW_NAT64", "Security", "Allow NAT64 64:ff9b::/96 targets whose embedded IPv4 is public.", false),
 		listField(&c.Security.AllowDomains, "WEBX_ALLOW_DOMAINS", "Security", "When set, only these domains (and subdomains) may be fetched.", true, domain),
 		listField(&c.Security.DenyDomains, "WEBX_DENY_DOMAINS", "Security", "Domains (and subdomains) that are never fetched.", true, domain),
 		strField(&c.Security.License, "WEBX_LICENSE", "Security", "License file path or inline license JSON (default ~/.webx/license.json).", "", nil).secret(),
