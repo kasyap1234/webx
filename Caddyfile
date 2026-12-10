@@ -2,5 +2,30 @@
 # DOMAIN and ACME_EMAIL come from the compose environment.
 {$DOMAIN:localhost} {
 	encode zstd gzip
-	reverse_proxy webx-cloud:8080
+
+	# JSON/text API only — nothing here should ever be framed, sniffed or
+	# embedded, so the policy can be maximally strict.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Cross-Origin-Resource-Policy "same-site"
+		-Server
+	}
+
+	# Scrape/batch bodies are small JSON; webx caps them at 1MB too.
+	request_body {
+		max_size 2MB
+	}
+
+	reverse_proxy webx-cloud:8080 {
+		# SSE (/crawl/{id}/events) must not be buffered.
+		flush_interval -1
+		transport http {
+			response_header_timeout 120s
+		}
+	}
 }

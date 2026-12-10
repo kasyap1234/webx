@@ -5,6 +5,10 @@
 #   docker compose up -d
 #   curl -X POST localhost:8080/search -d '{"query":"golang http client"}'
 #
+# Host ports bind to 127.0.0.1 by default. To expose webx beyond this machine
+# set WEBX_BIND=0.0.0.0 AND WEBX_API_KEY — never publish an unauthenticated
+# instance (it fetches arbitrary URLs on your behalf).
+#
 # SearXNG JSON output is REQUIRED — config at ./searxng/settings.yml is
 # mounted below; if you bring your own, ensure `formats: [html, json]`.
 
@@ -17,7 +21,7 @@ services:
     environment:
       - SEARXNG_BASE_URL=http://localhost:8888/
     ports:
-      - "8888:8080"
+      - "${WEBX_BIND:-127.0.0.1}:8888:8080"
     restart: unless-stopped
     cap_drop:
       - ALL
@@ -32,7 +36,9 @@ services:
         max-file: "1"
 
   webx:
-    build: .
+    build:
+      context: .
+      target: webx
     container_name: webx
     depends_on:
       - searxng
@@ -43,11 +49,13 @@ services:
     volumes:
       - webx-data:/data
     ports:
-      - "8080:8080"
+      - "${WEBX_BIND:-127.0.0.1}:8080:8080"
     restart: unless-stopped
 
   # ── durable edition: docker compose --profile durable up -d ──
-  # webxd + Postgres. Jobs survive restarts; workers claim via SKIP LOCKED
+  # webxd + Postgres (no host port; dev credentials are compose-internal —
+  # use the cloud profile, which requires PG_PASSWORD, for anything shared).
+  # Jobs survive restarts; workers claim via SKIP LOCKED
   # so you can scale webxd replicas freely.
   db:
     image: postgres:17-alpine
@@ -78,7 +86,7 @@ services:
     volumes:
       - webx-data:/data
     ports:
-      - "8081:8080"
+      - "${WEBX_BIND:-127.0.0.1}:8081:8080"
     restart: unless-stopped
 
   # ── render profiles ─────────────────────────────────────────────
@@ -102,7 +110,7 @@ services:
     volumes:
       - webx-data:/data
     ports:
-      - "8082:8080"
+      - "${WEBX_BIND:-127.0.0.1}:8082:8080"
     restart: unless-stopped
     shm_size: "2g" # Chrome crashes on /dev/shm exhaustion without this
 
@@ -114,12 +122,18 @@ services:
     profiles: ["browserless", "cloud"]
     restart: unless-stopped
     shm_size: "2g"
+    # No `ports:` on purpose — CDP gives full browser control, so it is only
+    # reachable by webx over the compose network, and still token-protected.
+    # Set BROWSERLESS_TOKEN to a long random value (the cloud profile requires it).
     environment:
       - CONCURRENT=5
       - TIMEOUT=60000
+      - TOKEN=${BROWSERLESS_TOKEN:-webx-local-token}
 
   webx-browserless:
-    build: .
+    build:
+      context: .
+      target: webx
     container_name: webx-bl
     profiles: ["browserless"]
     depends_on:
@@ -128,11 +142,11 @@ services:
     environment:
       - WEBX_SEARXNG_URL=http://searxng:8080
       - WEBX_INDEX_DB=/data/index.db
-      - WEBX_CDP_URL=ws://browserless:3000
+      - WEBX_CDP_URL=ws://browserless:3000?token=${BROWSERLESS_TOKEN:-webx-local-token}
     volumes:
       - webx-data:/data
     ports:
-      - "8083:8080"
+      - "${WEBX_BIND:-127.0.0.1}:8083:8080"
     restart: unless-stopped
 
   # ── cloud edition: your own hosted webx product ─────────────────
@@ -140,8 +154,8 @@ services:
   # durable Postgres jobs + self-hosted searxng + browserless Chrome +
   # Caddy auto-HTTPS. Point DOMAIN at the box and it's a live product:
   #
-  #   DOMAIN=api.example.com ACME_EMAIL=you@co.com \
-  #     WEBX_API_KEY=<bootstrap-admin-key> \
+  #   DOMAIN=api.example.com ACME_EMAIL=you@co.com PG_PASSWORD=<strong> \
+  #     BROWSERLESS_TOKEN=<random> WEBX_API_KEY=<bootstrap-admin-key> \
   #     docker compose --profile cloud up -d
   #
   # Then `webx license gen` mints customer keys / licenses; tenants get
@@ -174,8 +188,8 @@ services:
     environment:
       - WEBX_SEARXNG_URL=http://searxng:8080
       - WEBX_INDEX_DB=/data/index.db
-      - WEBX_CDP_URL=ws://browserless:3000
-      - WEBX_API_KEY=${WEBX_API_KEY:?set WEBX_API_KEY — the bootstrap admin key}
+      - WEBX_CDP_URL=ws://browserless:3000?token=${BROWSERLESS_TOKEN:?set BROWSERLESS_TOKEN — protects the Chrome CDP endpoint}
+      - WEBX_API_KEY=${WEBX_API_KEY:?set WEBX_API_KEY — the cloud profile must never run unauthenticated}
       - WEBX_RATE_RPM=${WEBX_RATE_RPM:-120}
       - WEBX_LICENSE=${WEBX_LICENSE:-}
     volumes:
