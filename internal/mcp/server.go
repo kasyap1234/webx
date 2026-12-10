@@ -19,6 +19,7 @@ import (
 var Version = "dev"
 
 const instructions = `webx gives you the live web as clean, token-efficient text.
+- For questions about a library or API this project depends on, call webx_docs first: it searches version-matched docs packs offline.
 - webx_search finds pages when you don't know the URL; webx_read reads one URL (pass query to get only the relevant passages).
 - webx_crawl hunts through one site toward a goal; webx_research answers multi-source questions with citations.
 - webx_extract pulls structured JSON out of a page; webx_query searches the local docs index (fast, offline).

@@ -67,7 +67,7 @@ var apiCommands = []string{"scrape", "search", "crawl", "batch", "jobs", "cancel
 
 // localOnlyMeta commands never talk to a server, so --api is irrelevant (and
 // silent) for them.
-var localOnlyMeta = []string{"version", "init", "help", "completion", "skill", "mcp", "serve"}
+var localOnlyMeta = []string{"version", "init", "help", "completion", "skill", "mcp", "serve", "docs"}
 
 func apiCommandsHelp() string { return strings.Join(apiCommands, "/") }
 
