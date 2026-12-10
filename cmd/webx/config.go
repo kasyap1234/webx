@@ -93,8 +93,14 @@ func loadConfig(args []string, stderr io.Writer) error {
 // repairCommand reports whether args name a command that must run even with
 // an invalid configuration.
 func repairCommand(args []string) bool {
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if strings.HasPrefix(a, "-") {
+			// The root's value-taking flags consume the next word
+			// ("-f json config": json is a value, not the command).
+			if !strings.Contains(a, "=") && slices.Contains([]string{"-f", "--format", "--api"}, a) {
+				i++
+			}
 			continue
 		}
 		return slices.Contains([]string{"init", "config", "version", "help", "completion"}, a)
