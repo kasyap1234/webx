@@ -24,7 +24,15 @@ func TestMain(m *testing.M) {
 	searchFn = func(context.Context, search.Request) *search.Response {
 		return &search.Response{Errors: map[string]string{"offline": errOffline.Error()}}
 	}
-	os.Exit(m.Run())
+	// Per-tenant indexes, cookie jars and the like live under $HOME/.webx.
+	home, err := os.MkdirTemp("", "webx-serve-test-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // newServer builds a Server whose background work is drained at test end.

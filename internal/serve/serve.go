@@ -51,8 +51,11 @@ type Server struct {
 	workers       sync.WaitGroup // job workers + scheduler
 }
 
-// indexFor is the page index of the request's tenant.
-func (s *Server) indexFor(r *http.Request) *index.Index { return s.indexes.For(ownerID(r)) }
+// indexFor leases the page index of the request's tenant; call done when the
+// handler no longer needs it. idx is nil when the index cannot be opened.
+func (s *Server) indexFor(r *http.Request) (idx *index.Index, done func()) {
+	return s.indexes.For(ownerID(r))
+}
 
 // New builds the route table. st may be nil — async job endpoints then
 // return 503; the stateless routes (scrape/search/map/extract) still work.
@@ -168,7 +171,7 @@ func (s *Server) Run(ctx context.Context, addr string, workers int) error {
 	defer cancel()
 	httpErr := srv.Shutdown(grace)
 	// Order matters: workers drain first (they may be mid-render), then the
-	// browser pool closes, and only then is the ledger/index flushed.
+	// browser pool closes.
 	shutErr := s.Shutdown(grace)
 	return errors.Join(ignoreClosed(serveErr), httpErr, shutErr, render.Shutdown(grace))
 }

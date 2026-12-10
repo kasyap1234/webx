@@ -4,7 +4,6 @@ package serve
 // the one mapping from that option set onto a fetch.FetchRequest.
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -178,7 +177,8 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 
 	// max_age fast path — a fresh indexed snapshot beats a refetch.
 	if req.MaxAge > 0 {
-		if idx := s.indexFor(r); idx != nil {
+		if idx, done := s.indexFor(r); idx != nil {
+			defer done()
 			if page, err := idx.Get(r.Context(), req.URL); err == nil &&
 				time.Since(page.FetchedAt) < time.Duration(req.MaxAge)*time.Millisecond {
 				writeJSON(w, map[string]any{"success": true, "data": map[string]any{
@@ -210,7 +210,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 	var flat map[string]any
 	_ = json.Unmarshal(docJSON, &flat)
 	if req.ChangeTrack && !req.ZDR {
-		flat["change_tracking"] = s.changeTrack(r.Context(), s.indexFor(r), doc)
+		flat["change_tracking"] = s.changeTrack(r, doc)
 	}
 	if req.ZDR {
 		flat["zdr"] = true // receipt for the retention promise
@@ -221,7 +221,10 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 // changeTrack diffs the fresh document against the tenant's indexed snapshot
 // and stores the new one — Firecrawl's changeTracking. It reads and writes
 // the same key (the final URL), so consecutive runs actually compare.
-func (s *Server) changeTrack(ctx context.Context, idx *index.Index, doc *fetch.Document) map[string]any {
+func (s *Server) changeTrack(r *http.Request, doc *fetch.Document) map[string]any {
+	ctx := r.Context()
+	idx, done := s.indexFor(r)
+	defer done()
 	out := map[string]any{"change_status": "new"}
 	if idx == nil {
 		out["change_status"] = "unavailable"

@@ -297,7 +297,8 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 
 	// maxAge — serve the indexed snapshot when fresh.
 	if opts.MaxAge > 0 {
-		if idx := s.indexFor(r); idx != nil {
+		if idx, done := s.indexFor(r); idx != nil {
+			defer done()
 			if page, err := idx.Get(r.Context(), req.URL); err == nil &&
 				time.Since(page.FetchedAt).Milliseconds() < opts.MaxAge {
 				data := map[string]any{

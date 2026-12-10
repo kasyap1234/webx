@@ -233,7 +233,8 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 10
 	}
-	idx := s.indexFor(r)
+	idx, done := s.indexFor(r)
+	defer done()
 	if !p.Web {
 		if idx == nil {
 			writeErr(w, http.StatusServiceUnavailable, "no local index — run webx index/seed first")
@@ -313,7 +314,8 @@ func (s *Server) pageMD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "?url= required")
 		return
 	}
-	idx := s.indexFor(r)
+	idx, done := s.indexFor(r)
+	defer done()
 	if idx == nil {
 		writeErr(w, http.StatusServiceUnavailable, "no index")
 		return

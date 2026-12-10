@@ -630,10 +630,10 @@ func TestChangeTrackReadsAndWritesSameKey(t *testing.T) {
 	t.Setenv("WEBX_INDEX_DB", t.TempDir()+"/idx.db")
 	s := newServer(t, nil)
 	doc := &fetch.Document{URL: "http://a/x", FinalURL: "https://a/x/", Title: "t", Markdown: "one"}
-	if got := s.changeTrack(context.Background(), s.indexes.For(""), doc)["change_status"]; got != "new" {
+	if got := s.changeTrack(httptest.NewRequest("POST", "/scrape", nil), doc)["change_status"]; got != "new" {
 		t.Fatalf("first run = %v", got)
 	}
-	if got := s.changeTrack(context.Background(), s.indexes.For(""), doc)["change_status"]; got != "same" {
+	if got := s.changeTrack(httptest.NewRequest("POST", "/scrape", nil), doc)["change_status"]; got != "same" {
 		t.Fatalf("second run = %v, lookup and store keys disagree", got)
 	}
 }
