@@ -8,6 +8,7 @@ package serve
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -29,9 +30,13 @@ var (
 	crawlFn  = fetch.Crawl
 )
 
-// shutdownGrace bounds how long Run waits for in-flight requests, jobs,
-// webhooks and queued ledger writes after a stop signal.
-const shutdownGrace = 30 * time.Second
+// Shutdown is bounded per phase so a slow one cannot starve the next:
+// in-flight HTTP requests, then workers/webhooks/ledger, then the browser pool.
+const (
+	httpGrace   = 15 * time.Second
+	drainGrace  = 30 * time.Second
+	renderGrace = 10 * time.Second
+)
 
 // Server exposes the toolkit over HTTP.
 type Server struct {
@@ -172,30 +177,50 @@ func (s *Server) routeTable() []route {
 // flushes webhooks and queued usage/audit writes, and closes the browser
 // pool before returning. Close the store only after Run returns.
 func (s *Server) Run(ctx context.Context, addr string, workers int) error {
-	s.RunWorkers(ctx, workers)
+	// runCtx stops the workers and scheduler on a stop signal and also when
+	// the listener fails early (ctx alone would never fire then).
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	s.RunWorkers(runCtx, workers)
 	if s.store != nil {
 		s.workers.Add(1)
 		go func() {
 			defer s.workers.Done()
-			s.RunScheduler(ctx)
+			s.RunScheduler(runCtx)
 		}()
 	}
-	srv := &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	// baseCtx is every request's parent; it is cancelled when shutdown begins
+	// so long-lived SSE streams end instead of holding the HTTP phase open.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	srv := &http.Server{
+		Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 15 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
+	}
+	srv.RegisterOnShutdown(cancelBase)
 	listenErr := make(chan error, 1)
 	go func() { listenErr <- srv.ListenAndServe() }()
 
 	var serveErr error
 	select {
 	case serveErr = <-listenErr:
+		cancelRun()
 	case <-ctx.Done():
 	}
-	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-	defer cancel()
-	httpErr := srv.Shutdown(grace)
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), httpGrace)
+	defer cancelHTTP()
+	httpErr := srv.Shutdown(httpCtx)
+	if httpErr != nil {
+		_ = srv.Close() // grace expired: drop what is left
+	}
 	// Order matters: workers drain first (they may be mid-render), then the
-	// browser pool closes.
-	shutErr := s.Shutdown(grace)
-	return errors.Join(ignoreClosed(serveErr), httpErr, shutErr, render.Shutdown(grace))
+	// browser pool closes. Each phase gets its own deadline.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainGrace)
+	defer cancelDrain()
+	shutErr := s.Shutdown(drainCtx)
+	renderCtx, cancelRender := context.WithTimeout(context.Background(), renderGrace)
+	defer cancelRender()
+	return errors.Join(ignoreClosed(serveErr), httpErr, shutErr, render.Shutdown(renderCtx))
 }
 
 func ignoreClosed(err error) error {
