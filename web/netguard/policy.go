@@ -39,12 +39,16 @@ type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
+// DefaultResolver answers lookups for policies that set no Resolver. It is
+// a process-wide seam, assigned only at program or test init.
+var DefaultResolver Resolver = net.DefaultResolver
+
 // Policy decides whether an outbound request may proceed.
 type Policy struct {
 	BlockPrivate bool     // refuse private/loopback/link-local/metadata/reserved targets
 	Allow        []string // when non-empty, only these domains (and subdomains) pass
 	Deny         []string // these domains (and subdomains) are refused
-	Resolver     Resolver // nil → net.DefaultResolver
+	Resolver     Resolver // nil → DefaultResolver
 }
 
 // FromEnv builds a policy from WEBX_BLOCK_PRIVATE, WEBX_ALLOW_DOMAINS and
@@ -131,7 +135,7 @@ func (p *Policy) resolver() Resolver {
 	if p.Resolver != nil {
 		return p.Resolver
 	}
-	return net.DefaultResolver
+	return DefaultResolver
 }
 
 // literalAddr parses host as an IP literal, including the legacy

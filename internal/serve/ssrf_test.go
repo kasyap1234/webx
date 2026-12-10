@@ -1,12 +1,32 @@
 package serve
 
 import (
+	"context"
+	"net"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/kasyap1234/webx/web/netguard"
 )
+
+// The guard fails closed on DNS errors, so handler tests that scrape
+// fictional hosts need them to resolve. RFC 2606 reserves .example: it can
+// never be real, so tests map it to a public address; every other name still
+// hits the real resolver.
+func init() {
+	netguard.DefaultResolver = exampleResolver{real: net.DefaultResolver}
+}
+
+type exampleResolver struct{ real netguard.Resolver }
+
+func (r exampleResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if strings.HasSuffix(host, ".example") {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	return r.real.LookupNetIP(ctx, network, host)
+}
 
 func TestGuardBlocksPrivateIPs(t *testing.T) {
 	t.Setenv("WEBX_BLOCK_PRIVATE", "1")
