@@ -40,6 +40,7 @@ func enrich(ctx context.Context, results []Result, req Request) ([]Result, int) 
 				Session:    req.Session,
 				Render:     req.Render,
 				AutoRender: req.AutoRender,
+				Policy:     req.Policy,
 			})
 			if err != nil {
 				return
