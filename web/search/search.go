@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,10 @@ type Request struct {
 	// Collection names a non-default local-index corpus
 	// (~/.webx/index-<name>.db). "" = the default index.
 	Collection string
+	// ProviderTimeout caps each provider call and Timeout the whole fan-out;
+	// 0 -> WEBX_SEARCH_PROVIDER_TIMEOUT / WEBX_SEARCH_TIMEOUT, then 4s / 10s.
+	ProviderTimeout time.Duration
+	Timeout         time.Duration
 }
 
 // Result is a single fused search hit.
@@ -274,86 +279,36 @@ func Search(ctx context.Context, req Request) *Response {
 	if !req.Fresh {
 		cached, cacheHit = cachedResponse(ctx, ck)
 	}
-	if cacheHit && !req.Scrape && req.Subpages <= 0 {
-		resp.Results = cached.Results
+	if cacheHit {
+		// A replayed fusion never re-queries providers, even when --scrape or
+		// --subpages still has to enrich the cached results afterwards.
+		resp.Results = slices.Clone(cached.Results)
 		resp.CacheHit = true
-		return resp
-	}
-
-	providers := resolve(req)
-	if len(providers) == 0 {
-		if resp.Errors == nil {
-			resp.Errors = map[string]string{}
+		if !req.Scrape && req.Subpages <= 0 {
+			return resp
 		}
-		resp.Errors["search"] = "no providers enabled"
-		return resp
-	}
-
-	type outcome struct {
-		name    string
-		results []Result
-		err     error
-		ms      int64
-	}
-	ch := make(chan outcome, len(providers))
-	for _, p := range providers {
-		go func(p Provider) {
-			// A provider panic (transport bug, bad response shape) must not
-			// kill the process — under `serve` this goroutine is a daemon.
-			defer func() {
-				if rc := recover(); rc != nil {
-					ch <- outcome{p.Name(), nil,
-						fmt.Errorf("provider panic: %v", rc), 0}
-				}
-			}()
-			r := req
-			// Over-fetch: req.Num is the caller's result cap, but fusion
-			// needs a deeper candidate pool — dedup, domain filters and
-			// overlapping provider hits shrink the pool before the trim.
-			// 3× with a floor is standard metasearch practice and costs the
-			// same single request per provider.
-			r.Num = req.Num * 3
-			if r.Num < 20 {
-				r.Num = 20
-			}
-			if r.Exact && !strings.HasPrefix(r.Query, `"`) {
-				r.Query = `"` + r.Query + `"` // phrase-match at the provider
-			}
-			if rw, ok := p.(rewriter); ok {
-				r = rw.Rewrite(r)
-			}
-			start := time.Now()
-			res, err := p.Search(ctx, r)
-			ch <- outcome{p.Name(), res, err, time.Since(start).Milliseconds()}
-		}(p)
-	}
-
-	lists := make(map[string][]Result, len(providers))
-	resp.ProviderMs = map[string]int64{}
-	for range providers {
-		o := <-ch
-		resp.ProviderMs[o.name] = o.ms
-		if o.err != nil {
+	} else {
+		providers := resolve(req)
+		if len(providers) == 0 {
 			if resp.Errors == nil {
 				resp.Errors = map[string]string{}
 			}
-			resp.Errors[o.name] = o.err.Error()
-			continue
+			resp.Errors["search"] = "no providers enabled"
+			return resp
 		}
-		if len(o.results) > 0 {
-			lists[o.name] = o.results
+		g := gather(ctx, req, providers)
+		resp.ProviderMs = g.ms
+		for name, msg := range g.errs {
+			if resp.Errors == nil {
+				resp.Errors = map[string]string{}
+			}
+			resp.Errors[name] = msg
 		}
-	}
-
-	if cacheHit {
-		resp.Results = cached.Results
-		resp.CacheHit = true
-	} else {
-		resp.Results = fuse(lists, req)
-		// Only cache when at least one provider produced — storing an empty
+		resp.Results = fuse(g.lists, req)
+		// Only cache when at least one provider produced: storing an empty
 		// set after a full-provider outage replays "no results" for the TTL
 		// and hides real errors behind cache_hit.
-		if len(lists) > 0 {
+		if len(g.lists) > 0 {
 			storeResponse(ctx, ck, &Response{Results: resp.Results})
 		}
 	}
@@ -437,7 +392,7 @@ func bestExcerpt(r *Result, terms []string) string {
 	blocks := splitBlocks(text)
 	if len(blocks) == 0 {
 		if len(text) > 400 {
-			return text[:400] + "…"
+			return index.TruncateEllipsis(text, 400)
 		}
 		return text
 	}
@@ -451,7 +406,7 @@ func bestExcerpt(r *Result, terms []string) string {
 		}
 	}
 	if len(best) > 600 {
-		best = best[:600] + "…"
+		best = index.TruncateEllipsis(best, 600)
 	}
 	return best
 }

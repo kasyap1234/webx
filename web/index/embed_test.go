@@ -2,24 +2,40 @@ package index
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
-// openRaw bypasses Open() — for seeding pre-migration schemas that Open
-// would immediately rewrite.
-func openRaw(path string) (*sql.DB, error) { return sql.Open("sqlite", path) }
+// embedStub is an OpenAI-compatible /embeddings stub that counts requests
+// and inputs, and can be told to fail.
+type embedStub struct {
+	srv      *httptest.Server
+	requests atomic.Int32
+	inputs   atomic.Int32
+	maxBatch atomic.Int32
+	failNext atomic.Int32 // number of upcoming requests to answer with failCode
+	failCode atomic.Int32
+}
 
-// stubEmbedServer is an OpenAI-compatible /embeddings stub — returns a
-// fixed 4-dim vector per input, honoring both single-string and batch
-// input shapes.
-func stubEmbedServer(t *testing.T) *httptest.Server {
+func newEmbedStub(t *testing.T) *embedStub {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := &embedStub{}
+	s.failCode.Store(500)
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests.Add(1)
+		if s.failNext.Load() > 0 {
+			s.failNext.Add(-1)
+			http.Error(w, "boom", int(s.failCode.Load()))
+			return
+		}
 		var req struct {
 			Input json.RawMessage `json:"input"`
 		}
@@ -27,78 +43,271 @@ func stubEmbedServer(t *testing.T) *httptest.Server {
 			http.Error(w, "bad body", 400)
 			return
 		}
-		n := 1
-		var arr []any
-		if err := json.Unmarshal(req.Input, &arr); err == nil {
-			n = len(arr)
+		var arr []string
+		if err := json.Unmarshal(req.Input, &arr); err != nil {
+			arr = []string{"single"}
 		}
-		data := make([]map[string]any, n)
-		for i := range data {
-			data[i] = map[string]any{"embedding": []float32{1, 1, 1, 1}, "index": i}
+		s.inputs.Add(int32(len(arr)))
+		for {
+			m := s.maxBatch.Load()
+			if int32(len(arr)) <= m || s.maxBatch.CompareAndSwap(m, int32(len(arr))) {
+				break
+			}
+		}
+		data := make([]map[string]any, len(arr))
+		for i, text := range arr {
+			// Texts mentioning "widget" point one way, everything else another,
+			// so semantic ranking is meaningful.
+			v := []float32{0, 1, 0, 1}
+			if strings.Contains(strings.ToLower(text), "widget") {
+				v = []float32{1, 0.2, 0, 0}
+			}
+			data[i] = map[string]any{"embedding": v, "index": i}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
-	t.Cleanup(srv.Close)
-	return srv
+	t.Cleanup(s.srv.Close)
+	return s
 }
 
-func TestChunkEmbedEndToEnd(t *testing.T) {
-	srv := stubEmbedServer(t)
+func useEmbedStub(t *testing.T, s *embedStub) {
+	t.Helper()
 	t.Setenv("WEBX_EMBED_MODEL", "test-embed")
-	t.Setenv("WEBX_EMBED_BASE", srv.URL)
+	t.Setenv("WEBX_EMBED_BASE", s.srv.URL)
+	t.Cleanup(func(old, oldQ time.Duration) func() {
+		return func() { embedBackoffBase, queueBackoffBase = old, oldQ }
+	}(embedBackoffBase, queueBackoffBase))
+	embedBackoffBase = time.Millisecond
+	queueBackoffBase = time.Millisecond
+}
 
-	ctx := context.Background()
+func openTemp(t *testing.T) *Index {
+	t.Helper()
 	idx, err := Open(filepath.Join(t.TempDir(), "idx.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer idx.Close()
+	t.Cleanup(func() { idx.Close() })
+	return idx
+}
 
-	body := "# Guide\n\nFirst section about widgets and their care.\n\n## Install\n\nSteps to install on linux with apt.\n\n## Usage\n\nHow to run the widget daily."
-	if err := idx.Put(ctx, Page{URL: "https://ex.com/guide", Title: "Guide", Body: body}); err != nil {
-		t.Fatal(err)
-	}
-	// Chunk mode: multiple rows keyed (url, seq>=1) with excerpt text.
+func count(t *testing.T, idx *Index, q string, args ...any) int {
+	t.Helper()
 	var n int
-	if err := idx.db.QueryRow(
-		`SELECT count(*) FROM embeds WHERE url = ?`, "https://ex.com/guide").Scan(&n); err != nil {
+	if err := idx.db.QueryRow(q, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n == 0 {
-		t.Fatal("no chunk vectors stored")
-	}
-	var txt string
-	if err := idx.db.QueryRow(
-		`SELECT text FROM embeds WHERE url = ? ORDER BY seq LIMIT 1`, "https://ex.com/guide").Scan(&txt); err != nil {
+	return n
+}
+
+const guideBody = "# Guide\n\nFirst section about widgets and their care.\n\n## Install\n\nSteps to install on linux with apt.\n\n## Usage\n\nHow to run the widget daily."
+
+func TestChunkEmbedEndToEnd(t *testing.T) {
+	useEmbedStub(t, newEmbedStub(t))
+	ctx := context.Background()
+	idx := openTemp(t)
+
+	if err := idx.Put(ctx, Page{URL: "https://ex.com/guide", Title: "Guide", Body: guideBody}); err != nil {
 		t.Fatal(err)
 	}
-	if txt == "" {
-		t.Fatal("chunk text not stored for snippets")
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n := count(t, idx, `SELECT count(*) FROM embeddings`)
+	if n == 0 || count(t, idx, `SELECT count(*) FROM chunks`) != n {
+		t.Fatalf("chunks/embeddings out of step (%d vectors)", n)
 	}
 	hits, err := idx.QuerySemantic(ctx, "widget care", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) == 0 || hits[0].URL != "https://ex.com/guide" {
+	if len(hits) == 0 || hits[0].URL != "https://ex.com/guide" || hits[0].Snippet == "" {
 		t.Fatalf("semantic hits = %+v", hits)
 	}
-	// Re-Put: vectors replace, not accumulate (seq count stays stable).
-	if err := idx.Put(ctx, Page{URL: "https://ex.com/guide", Title: "Guide", Body: body}); err != nil {
+	// Re-Put identical content: nothing is re-embedded, counts are stable.
+	if err := idx.Put(ctx, Page{URL: "https://ex.com/guide", Title: "Guide", Body: guideBody}); err != nil {
 		t.Fatal(err)
 	}
-	var n2 int
-	idx.db.QueryRow(`SELECT count(*) FROM embeds WHERE url = ?`, "https://ex.com/guide").Scan(&n2)
-	if n2 != n {
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n2 := count(t, idx, `SELECT count(*) FROM embeddings`); n2 != n {
 		t.Fatalf("re-index changed vec count %d -> %d", n, n2)
 	}
 }
 
-// TestModelStampMismatch — the corpus records its embed model; querying
-// with a different one must fail loudly, not return garbage scores.
+// Vectors are stored normalized and int8-quantized: decoding one must give a
+// unit-length vector to within quantization error.
+func TestStoredVectorsAreNormalizedInt8(t *testing.T) {
+	useEmbedStub(t, newEmbedStub(t))
+	ctx := context.Background()
+	idx := openTemp(t)
+	if err := idx.Put(ctx, Page{URL: "https://ex.com/a", Title: "A", Body: "widget body"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := idx.vectors(ctx)
+	if err != nil || vs.n == 0 || vs.dim != 4 {
+		t.Fatalf("vectors: %+v %v", vs, err)
+	}
+	var ss float64
+	for _, c := range vs.vec(0) {
+		f := float64(vs.scales[0]) * float64(c)
+		ss += f * f
+	}
+	if ss < 0.99 || ss > 1.01 {
+		t.Fatalf("stored vector norm² = %v, want ≈1", ss)
+	}
+}
+
+func TestEmbedBatchesAcrossDocuments(t *testing.T) {
+	stub := newEmbedStub(t)
+	useEmbedStub(t, stub)
+	ctx := context.Background()
+	idx := openTemp(t)
+
+	const docs = 24
+	var wg sync.WaitGroup
+	for i := range docs {
+		wg.Go(func() {
+			if err := idx.Put(ctx, Page{URL: fmt.Sprintf("https://ex.com/%d", i), Title: "T", Body: fmt.Sprintf("body %d about widgets", i)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, idx, `SELECT count(DISTINCT doc_id) FROM embeddings`); got != docs {
+		t.Fatalf("embedded %d/%d docs", got, docs)
+	}
+	if int(stub.requests.Load()) >= int(stub.inputs.Load()) {
+		t.Fatalf("no batching: %d requests for %d inputs", stub.requests.Load(), stub.inputs.Load())
+	}
+	if stub.maxBatch.Load() < 2 {
+		t.Fatalf("largest batch was %d inputs", stub.maxBatch.Load())
+	}
+}
+
+// A transient 5xx is retried inside the call with backoff and succeeds.
+func TestEmbedTransientErrorRetried(t *testing.T) {
+	stub := newEmbedStub(t)
+	useEmbedStub(t, stub)
+	stub.failNext.Store(2)
+	e := embedFromEnv()
+	vecs, err := e.embedBatch(context.Background(), []string{"a", "b"})
+	if err != nil || len(vecs) != 2 {
+		t.Fatalf("vecs=%v err=%v", vecs, err)
+	}
+	if stub.requests.Load() != 3 {
+		t.Fatalf("requests = %d, want 3 (2 failures + success)", stub.requests.Load())
+	}
+	// A 4xx other than 429 is permanent: no retry storm.
+	stub.requests.Store(0)
+	stub.failCode.Store(401)
+	stub.failNext.Store(10)
+	if _, err := e.embedBatch(context.Background(), []string{"a"}); err == nil || stub.requests.Load() != 1 {
+		t.Fatalf("permanent error retried: err=%v requests=%d", err, stub.requests.Load())
+	}
+}
+
+// Failed embeds are recorded (not silently missing), visible via
+// EmbedStatus, and succeed once the endpoint recovers.
+func TestFailedEmbedsRecordedAndRetried(t *testing.T) {
+	stub := newEmbedStub(t)
+	useEmbedStub(t, stub)
+	stub.failCode.Store(503)
+	stub.failNext.Store(1000)
+	ctx := context.Background()
+	idx := openTemp(t)
+
+	if err := idx.Put(ctx, Page{URL: "https://ex.com/a", Title: "A", Body: "widget body"}); err != nil {
+		t.Fatalf("Put must succeed even when embedding is down: %v", err)
+	}
+	if err := idx.Flush(ctx); err == nil {
+		t.Fatal("Flush should report the backlog")
+	}
+	st, err := idx.EmbedStatus(ctx)
+	if err != nil || st.Failed != 1 || !strings.Contains(st.LastError, "503") {
+		t.Fatalf("status = %+v err=%v", st, err)
+	}
+	// The page itself is searchable regardless.
+	if hits, _ := idx.Query(ctx, "widget", 5); len(hits) != 1 {
+		t.Fatal("lexical search must work while embeddings are down")
+	}
+
+	stub.failNext.Store(0) // endpoint recovers
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatalf("retry after recovery: %v", err)
+	}
+	st, _ = idx.EmbedStatus(ctx)
+	if st.Pending+st.Failed != 0 || count(t, idx, `SELECT count(*) FROM embeddings`) == 0 {
+		t.Fatalf("not recovered: %+v", st)
+	}
+}
+
+// Failed docs left in embed_queue are picked up by a later process.
+func TestEmbedQueueSurvivesReopen(t *testing.T) {
+	stub := newEmbedStub(t)
+	useEmbedStub(t, stub)
+	stub.failCode.Store(503)
+	stub.failNext.Store(1000)
+	path := filepath.Join(t.TempDir(), "idx.db")
+	ctx := context.Background()
+
+	idx, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Put(ctx, Page{URL: "https://ex.com/a", Title: "A", Body: "widget body"})
+	idx.Close() // grace flush fails; row stays queued
+
+	stub.failNext.Store(0)
+	idx2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx2.Close()
+	if err := idx2.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, idx2, `SELECT count(*) FROM embeddings`) == 0 {
+		t.Fatal("queued doc never embedded after reopen")
+	}
+}
+
+// An embedder configured after the corpus was built backfills on Flush.
+func TestFlushBackfillsUnembeddedDocs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idx.db")
+	ctx := context.Background()
+	idx, err := Open(path) // no embedder yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Put(ctx, Page{URL: "https://ex.com/a", Title: "A", Body: "widget body"})
+	idx.Close()
+
+	useEmbedStub(t, newEmbedStub(t))
+	idx2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx2.Close()
+	if err := idx2.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, idx2, `SELECT count(*) FROM embeddings`) == 0 {
+		t.Fatal("backfill did not embed existing doc")
+	}
+}
+
+// The corpus records its embed model; querying with another must fail loudly.
 func TestModelStampMismatch(t *testing.T) {
-	srv := stubEmbedServer(t)
+	useEmbedStub(t, newEmbedStub(t))
 	t.Setenv("WEBX_EMBED_MODEL", "model-a")
-	t.Setenv("WEBX_EMBED_BASE", srv.URL)
 	path := filepath.Join(t.TempDir(), "idx.db")
 	ctx := context.Background()
 
@@ -109,9 +318,11 @@ func TestModelStampMismatch(t *testing.T) {
 	if err := idx.Put(ctx, Page{URL: "https://ex.com/a", Title: "A", Body: "alpha body text"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
 	idx.Close()
 
-	// Reopen the same file with a different model → semantic must refuse.
 	t.Setenv("WEBX_EMBED_MODEL", "model-b")
 	idx2, err := Open(path)
 	if err != nil {
@@ -124,23 +335,18 @@ func TestModelStampMismatch(t *testing.T) {
 }
 
 func TestPageModeStillWorks(t *testing.T) {
-	srv := stubEmbedServer(t)
-	t.Setenv("WEBX_EMBED_MODEL", "test-embed")
-	t.Setenv("WEBX_EMBED_BASE", srv.URL)
+	useEmbedStub(t, newEmbedStub(t))
 	t.Setenv("WEBX_INDEX_EMBED", "page")
-
 	ctx := context.Background()
-	idx, err := Open(filepath.Join(t.TempDir(), "idx.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer idx.Close()
+	idx := openTemp(t)
 	if err := idx.Put(ctx, Page{URL: "https://ex.com/p", Title: "T", Body: "body text"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := idx.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var n, seq int
-	if err := idx.db.QueryRow(
-		`SELECT count(*), max(seq) FROM embeds WHERE url = ?`, "https://ex.com/p").Scan(&n, &seq); err != nil {
+	if err := idx.db.QueryRow(`SELECT count(*), max(seq) FROM embeddings`).Scan(&n, &seq); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 || seq != 0 {
@@ -148,51 +354,6 @@ func TestPageModeStillWorks(t *testing.T) {
 	}
 }
 
-func TestEmbedsMigration(t *testing.T) {
-	srv := stubEmbedServer(t)
-	t.Setenv("WEBX_EMBED_MODEL", "test-embed")
-	t.Setenv("WEBX_EMBED_BASE", srv.URL)
-
-	path := filepath.Join(t.TempDir(), "old.db")
-	// Seed the original page-level schema by hand.
-	db, err := openRaw(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(schema); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE embeds(url TEXT PRIMARY KEY, vec BLOB)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO embeds VALUES('u', x'00000000')`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	idx, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer idx.Close()
-	has, err := idx.embedsHaveSeq(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !has {
-		t.Fatal("migration did not upgrade embeds to the chunk schema")
-	}
-}
-
-func TestBlobRoundTrip(t *testing.T) {
-	v := []float32{1.5, -2.25, 0.001, 768.0}
-	got := blobToF32(f32ToBlob(v))
-	for i := range v {
-		if got[i] != v[i] {
-			t.Fatalf("roundtrip[%d]: %v != %v", i, got[i], v[i])
-		}
-	}
-}
 func TestCosine(t *testing.T) {
 	if c := cosine([]float32{1, 0}, []float32{1, 0}); c != 1.0 {
 		t.Fatalf("identical cosine = %v", c)
@@ -202,5 +363,12 @@ func TestCosine(t *testing.T) {
 	}
 	if c := cosine([]float32{1, 1}, []float32{1, 1}); c < 0.99 {
 		t.Fatalf("same-dir cosine = %v", c)
+	}
+}
+
+func TestEmbedFlushWithoutEmbedderIsNoop(t *testing.T) {
+	idx := openTemp(t)
+	if err := idx.Flush(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

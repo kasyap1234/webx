@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/search"
 )
 
@@ -63,7 +64,7 @@ func Verify(ctx context.Context, claim string, maxSources int, logf func(string,
 				content = doc.Markdown
 			}
 			if len(content) > 2500 {
-				content = content[:2500] + "…"
+				content = index.TruncateEllipsis(content, 2500)
 			}
 			title := doc.Title
 			if title == "" {
@@ -113,7 +114,7 @@ func Verify(ctx context.Context, claim string, maxSources int, logf func(string,
 	// back, instead of an unexplained "unavailable".
 	if preview := strings.TrimSpace(out); preview != "" {
 		if len(preview) > 120 {
-			preview = preview[:120] + "…"
+			preview = index.TruncateEllipsis(preview, 120)
 		}
 		v.Reasoning = fmt.Sprintf("LLM returned no usable verdict (%s)", preview)
 	} else {

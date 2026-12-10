@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kasyap1234/webx/web/index"
 )
 
 // reddit uses search.rss — the Atom feed is the last unauthenticated search
@@ -104,7 +106,7 @@ func (r *reddit) Search(ctx context.Context, req Request) ([]Result, error) {
 		}
 		snippet := strings.Join(strings.Fields(textContent(e.Content)), " ")
 		if len(snippet) > 300 {
-			snippet = snippet[:300] + "…"
+			snippet = index.TruncateEllipsis(snippet, 300)
 		}
 		var published time.Time
 		if t, err := time.Parse(time.RFC3339, e.Updated); err == nil {

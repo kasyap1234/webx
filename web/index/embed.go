@@ -1,12 +1,11 @@
 package index
 
-// embed.go — optional semantic layer over the FTS5 corpus. When
-// WEBX_EMBED_MODEL is set (with WEBX_EMBED_BASE defaulting to Ollama's
-// OpenAI-compatible endpoint), every Put embeds the page into float32
-// vectors stored beside the text. QuerySemantic then cosine-ranks the
-// vectors and RRF-fuses with the bm25 FTS list — hybrid retrieval with no
-// C extension (sqlite-vec would need one; brute-force is fine at the
-// 10⁴-page scale a local docs index reaches).
+// embed.go — the OpenAI-compatible /v1/embeddings client plus the corpus
+// metadata that guards against mixing vector spaces. The optional semantic
+// layer over the FTS5 corpus turns on when WEBX_EMBED_MODEL is set (with
+// WEBX_EMBED_BASE defaulting to Ollama's OpenAI-compatible endpoint). The
+// pipeline lives in embedq.go (async, batched, retried), the vector math in
+// vec.go and the ANN graph in hnsw.go; no C extension is involved.
 //
 // Two granularities, selected by WEBX_INDEX_EMBED:
 //
@@ -14,50 +13,23 @@ package index
 //	  buried paragraph on a long page can still win the query. Per-URL
 //	  score is the best chunk's cosine; the chunk's own text is stored so
 //	  hits can surface the matching passage, not just the page.
-//	page — the original single-vector-per-page mode, kept for cheap
-//	  re-embedding and small corpora.
+//	page — one vector per page, kept for cheap re-embedding and small corpora.
+
 import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
-
-	"github.com/kasyap1234/webx/web/fetch"
 )
-
-// embeds stores (url, seq) → vector + the chunk's own text. seq=0 rows in
-// "page" mode mean the whole document; chunk mode uses seq=1..n.
-const embedSchema = `CREATE TABLE IF NOT EXISTS embeds(
-	url  TEXT NOT NULL,
-	seq  INTEGER NOT NULL DEFAULT 0,
-	vec  BLOB,
-	text TEXT NOT NULL DEFAULT '',
-	PRIMARY KEY(url, seq))`
-
-// meta stamps the corpus' build parameters — embed_model matters because
-// vectors from different models share no vector space; querying a
-// nomic-embed-text corpus with bge-m3 produces garbage scores silently.
-const metaSchema = `CREATE TABLE IF NOT EXISTS meta(
-	key   TEXT PRIMARY KEY,
-	value TEXT NOT NULL DEFAULT '')`
-
-// maxSemanticScan bounds the brute-force cosine pass — past this the
-// index needs a real ANN (or a collection split), and pretending the
-// scan is cheap is dishonest.
-const maxSemanticScan = 500_000
-
-// maxChunksPerPage bounds embedding cost per Put — long docs rarely have
-// their best signal past the first dozen chunks.
-const maxChunksPerPage = 12
 
 // embedder is an OpenAI-compatible /v1/embeddings client — Ollama
 // (nomic-embed-text), OpenAI, vLLM, etc. all speak this shape.
@@ -109,6 +81,48 @@ func EmbedBatchFromEnv() func(context.Context, []string) ([][]float32, error) {
 // Cosine exposes the similarity metric for out-of-package reranking.
 func Cosine(a, b []float32) float64 { return cosine(a, b) }
 
+func cosine(a, b []float32) float64 {
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		na += float64(a[i]) * float64(a[i])
+		nb += float64(b[i]) * float64(b[i])
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// statusError is a non-200 embeddings response.
+type statusError struct {
+	code int
+	body string
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("embed: status %d: %s", e.code, e.body) }
+
+// transient reports whether retrying the same request can plausibly succeed:
+// network errors, 408/425/429 and 5xx. Other 4xx are the caller's fault.
+func transient(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.code == 408 || se.code == 425 || se.code == 429 || se.code >= 500
+	}
+	// Network-level failures (refused, reset, client timeout) are worth a retry;
+	// a cancelled caller context is not (embedBatch also checks ctx.Err()).
+	return !errors.Is(err, context.Canceled)
+}
+
+// Retry tuning (vars so tests can run fast).
+var (
+	embedRetries     = 3
+	embedBackoffBase = 300 * time.Millisecond
+)
+
 func (e *embedder) embed(ctx context.Context, text string) ([]float32, error) {
 	vecs, err := e.embedBatch(ctx, []string{text})
 	if err != nil {
@@ -118,13 +132,50 @@ func (e *embedder) embed(ctx context.Context, text string) ([]float32, error) {
 }
 
 // embedBatch sends one request for many inputs — the OpenAI embeddings
-// shape takes input as a string array, so a page's chunks ride a single
-// HTTP round-trip instead of N. Falls back to singles if the endpoint
-// rejects batching (some minimal OpenAI-compat servers do).
+// shape takes input as a string array, so many chunks ride a single HTTP
+// round-trip instead of N. Transient failures retry with exponential backoff
+// and jitter; an endpoint that rejects batching (400/404/422 on a multi-input
+// call) degrades to per-text calls.
 func (e *embedder) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
-	payload, _ := json.Marshal(map[string]any{
-		"model": e.model, "input": texts,
-	})
+	var lastErr error
+	for attempt := range embedRetries {
+		if attempt > 0 {
+			d := embedBackoffBase << (attempt - 1)
+			d += time.Duration(rand.Int64N(int64(d/2) + 1))
+			if !sleep(ctx, d) {
+				return nil, ctx.Err()
+			}
+		}
+		vecs, err := e.embedOnce(ctx, texts)
+		if err == nil {
+			return vecs, nil
+		}
+		lastErr = err
+		var se *statusError
+		if errors.As(err, &se) && len(texts) > 1 && (se.code == 400 || se.code == 404 || se.code == 422) {
+			return e.embedEach(ctx, texts)
+		}
+		if ctx.Err() != nil || !transient(err) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func (e *embedder) embedEach(ctx context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, t := range texts {
+		vecs, err := e.embedOnce(ctx, []string{t})
+		if err != nil {
+			return nil, err
+		}
+		out[i] = vecs[0]
+	}
+	return out, nil
+}
+
+func (e *embedder) embedOnce(ctx context.Context, texts []string) ([][]float32, error) {
+	payload, _ := json.Marshal(map[string]any{"model": e.model, "input": texts})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.base+"/embeddings", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -138,24 +189,12 @@ func (e *embedder) embedBatch(ctx context.Context, texts []string) ([][]float32,
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != 200 && len(texts) > 1 {
-		// Endpoint may not batch — degrade to per-text calls, honestly.
-		out := make([][]float32, 0, len(texts))
-		for _, t := range texts {
-			v, verr := e.embed(ctx, t)
-			if verr != nil {
-				return nil, verr
-			}
-			out = append(out, v)
-		}
-		return out, nil
-	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("embed: status %d: %s", resp.StatusCode, string(body[:min(len(body), 200)]))
+	if resp.StatusCode != http.StatusOK {
+		return nil, &statusError{resp.StatusCode, TruncateUTF8(string(body), 200)}
 	}
 	var out struct {
 		Data []struct {
@@ -173,93 +212,39 @@ func (e *embedder) embedBatch(ctx context.Context, texts []string) ([][]float32,
 			vecs[d.Index] = d.Embedding
 		}
 	}
+	for i, v := range vecs {
+		if len(v) == 0 {
+			return nil, fmt.Errorf("embed: response missing vector %d of %d", i, len(texts))
+		}
+	}
 	return vecs, nil
 }
 
-func f32ToBlob(v []float32) []byte {
-	b := make([]byte, 4*len(v))
-	for i, f := range v {
-		binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(f))
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
-	return b
-}
-
-func blobToF32(b []byte) []float32 {
-	v := make([]float32, len(b)/4)
-	for i := range v {
-		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
-	}
-	return v
-}
-
-func cosine(a, b []float32) float64 {
-	if len(a) == 0 || len(a) != len(b) {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += float64(a[i]) * float64(b[i])
-		na += float64(a[i]) * float64(a[i])
-		nb += float64(b[i]) * float64(b[i])
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-// embedsHaveSeq reports whether the embeds table carries the chunk schema
-// (url,seq PK + text) or the original (url PK) page-level one.
-func (i *Index) embedsHaveSeq(ctx context.Context) (bool, error) {
-	rows, err := i.db.QueryContext(ctx, `PRAGMA table_info(embeds)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull, pk int
-		var dflt any
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			return false, err
-		}
-		if name == "seq" {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-// migrateEmbeds upgrades a page-level embeds table to the chunk schema.
-// Vectors are derivable — the honest migration is rebuild-on-next-index,
-// not a complex copy that would need re-embedding anyway (chunk texts
-// don't exist in the old rows).
-func (i *Index) migrateEmbeds(ctx context.Context) error {
-	hasSeq, err := i.embedsHaveSeq(ctx)
-	if err != nil {
-		return err
-	}
-	if hasSeq {
-		return nil
-	}
-	if _, err := i.db.ExecContext(ctx, `DROP TABLE IF EXISTS embeds`); err != nil {
-		return err
-	}
-	_, err = i.db.ExecContext(ctx, embedSchema)
-	return err
 }
 
 // stampModel records the model the corpus was embedded with — the query
 // path refuses to cosine-rank vectors from a different model.
-func (i *Index) stampModel(ctx context.Context) {
-	_, _ = i.db.ExecContext(ctx,
-		`INSERT INTO meta(key,value) VALUES('embed_model', ?)
-		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`, i.emb.model)
-	_, _ = i.db.ExecContext(ctx,
-		`INSERT INTO meta(key,value) VALUES('embed_mode', ?)
-		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-		map[bool]string{true: "chunk", false: "page"}[chunkMode()])
+func (i *Index) stampModel(ctx context.Context, exec interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) {
+	mode := "page"
+	if chunkMode() {
+		mode = "chunk"
+	}
+	for k, v := range map[string]string{"embed_model": i.emb.model, "embed_mode": mode} {
+		_, _ = exec.ExecContext(ctx,
+			`INSERT INTO meta(key,value) VALUES(?, ?)
+			 ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v)
+	}
 }
 
 // checkModel verifies the configured embedder matches the corpus'
@@ -286,228 +271,4 @@ func (i *Index) checkModel(ctx context.Context) error {
 // WEBX_INDEX_EMBED=page keeps the old one-vector-per-page behavior.
 func chunkMode() bool {
 	return os.Getenv("WEBX_INDEX_EMBED") != "page"
-}
-
-// maybeEmbed stores vectors for the page when an embedder is configured.
-// Best-effort — embedding failures never fail the Put (page still indexes).
-func (i *Index) maybeEmbed(ctx context.Context, p Page) {
-	if i.emb == nil {
-		return
-	}
-	if !chunkMode() {
-		// Page granularity — the original behavior: one vec per doc.
-		text := p.Title + "\n" + p.Body
-		if len(text) > 6000 {
-			text = text[:6000]
-		}
-		vec, err := i.emb.embed(ctx, text)
-		if err != nil {
-			return
-		}
-		_, _ = i.db.ExecContext(ctx, `DELETE FROM embeds WHERE url = ?`, p.URL)
-		_, _ = i.db.ExecContext(ctx,
-			`INSERT INTO embeds(url, seq, vec, text) VALUES (?, 0, ?, ?)`,
-			p.URL, f32ToBlob(vec), "")
-		i.stampModel(ctx)
-		return
-	}
-
-	// Chunk granularity — one vec per markdown chunk so long docs recall
-	// on buried passages.
-	chunks := fetch.ChunkMarkdown(p.Body)
-	if len(chunks) > maxChunksPerPage {
-		chunks = chunks[:maxChunksPerPage]
-	}
-	type chunkInput struct {
-		embedText string // heading path + text, capped — what the model sees
-		excerpt   string // stored for snippet display; also the reuse key
-	}
-	inputs := make([]chunkInput, 0, len(chunks))
-	for _, c := range chunks {
-		t := c.HeadingPath + "\n" + c.Text
-		if len(t) > 2000 {
-			t = t[:2000]
-		}
-		ex := c.Text
-		if len(ex) > 800 {
-			ex = ex[:800]
-		}
-		inputs = append(inputs, chunkInput{embedText: t, excerpt: ex})
-	}
-	if len(inputs) == 0 {
-		return
-	}
-
-	// Incremental re-embed: a page re-indexed after a small edit shouldn't
-	// re-embed every chunk. Match stored excerpt text → keep its vector;
-	// only the changed chunks hit the embeddings endpoint (one batch call).
-	prev := map[string][]byte{}
-	rows, err := i.db.QueryContext(ctx, `SELECT text, vec FROM embeds WHERE url = ?`, p.URL)
-	if err == nil {
-		for rows.Next() {
-			var text string
-			var vec []byte
-			if rows.Scan(&text, &vec) == nil {
-				prev[text] = vec
-			}
-		}
-		rows.Close()
-	}
-	var reuse [][]byte
-	var freshIdx []int
-	var freshTexts []string
-	for seq, in := range inputs {
-		if v, ok := prev[in.excerpt]; ok && len(v) > 0 {
-			reuse = append(reuse, v)
-			continue
-		}
-		reuse = append(reuse, nil)
-		freshIdx = append(freshIdx, seq)
-		freshTexts = append(freshTexts, in.embedText)
-	}
-	if len(freshTexts) > 0 {
-		vecs, err := i.emb.embedBatch(ctx, freshTexts)
-		if err != nil {
-			return
-		}
-		for j, seq := range freshIdx {
-			if j < len(vecs) && len(vecs[j]) > 0 {
-				reuse[seq] = f32ToBlob(vecs[j])
-			}
-		}
-	}
-
-	tx, err := i.db.BeginTx(ctx, nil)
-	if err != nil {
-		return
-	}
-	defer tx.Rollback()
-	_, _ = tx.ExecContext(ctx, `DELETE FROM embeds WHERE url = ?`, p.URL)
-	for seq, v := range reuse {
-		if len(v) == 0 {
-			continue
-		}
-		_, _ = tx.ExecContext(ctx,
-			`INSERT INTO embeds(url, seq, vec, text) VALUES (?,?,?,?)`,
-			p.URL, seq+1, v, inputs[seq].excerpt)
-	}
-	_ = tx.Commit()
-	i.stampModel(ctx)
-}
-
-// QuerySemantic fuses the FTS bm25 list with cosine similarity over stored
-// embeddings via reciprocal rank fusion (k=60) — Exa-style neural search
-// over the private corpus, no external index needed. Chunk granularity
-// aggregates to per-URL max so a page's best passage ranks it.
-func (i *Index) QuerySemantic(ctx context.Context, query string, limit int) ([]Hit, error) {
-	if i.emb == nil {
-		return nil, fmt.Errorf("semantic search needs WEBX_EMBED_MODEL (+optional WEBX_EMBED_BASE/WEBX_EMBED_KEY)")
-	}
-	if limit <= 0 {
-		limit = 10
-	}
-	if err := i.checkModel(ctx); err != nil {
-		return nil, err
-	}
-	var n int
-	if err := i.db.QueryRowContext(ctx, `SELECT count(*) FROM embeds`).Scan(&n); err != nil {
-		return nil, err
-	}
-	if n > maxSemanticScan {
-		return nil, fmt.Errorf("semantic scan over %d chunks exceeds the %d brute-force limit — use a lexical query, or split the corpus into collections",
-			n, maxSemanticScan)
-	}
-	qv, err := i.emb.embed(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("embed query: %w", err)
-	}
-	// Stream rows, keeping only each URL's best chunk — avoids holding
-	// every vector in memory while still ranking the whole corpus.
-	type best struct {
-		score float64
-		text  string
-	}
-	top := map[string]best{}
-	rows, err := i.db.QueryContext(ctx, `SELECT url, vec, text FROM embeds`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var u, txt string
-		var b []byte
-		if err := rows.Scan(&u, &b, &txt); err != nil {
-			return nil, err
-		}
-		s := cosine(qv, blobToF32(b))
-		if cur, ok := top[u]; !ok || s > cur.score {
-			top[u] = best{s, txt}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	type scored struct {
-		url   string
-		score float64
-		text  string
-	}
-	vecs := make([]scored, 0, len(top))
-	for u, b := range top {
-		vecs = append(vecs, scored{u, b.score, b.text})
-	}
-	sort.Slice(vecs, func(a, b int) bool { return vecs[a].score > vecs[b].score })
-	if len(vecs) > limit*3 {
-		vecs = vecs[:limit*3]
-	}
-
-	// RRF over the two ranked lists.
-	const k = 60.0
-	rrf := map[string]float64{}
-	snippets := map[string]string{}
-	for rank, v := range vecs {
-		rrf[v.url] += 1 / (k + float64(rank) + 1)
-		if v.text != "" {
-			snippets[v.url] = v.text // chunk text = the matching passage
-		}
-	}
-	lexical, _ := i.Query(ctx, query, limit*3)
-	titles := map[string]string{}
-	for rank, h := range lexical {
-		rrf[h.URL] += 1 / (k + float64(rank) + 1)
-		titles[h.URL] = h.Title
-		if h.Snippet != "" {
-			if _, has := snippets[h.URL]; !has {
-				snippets[h.URL] = h.Snippet
-			}
-		}
-	}
-	urls := make([]string, 0, len(rrf))
-	for u := range rrf {
-		urls = append(urls, u)
-	}
-	sort.Slice(urls, func(a, b int) bool { return rrf[urls[a]] > rrf[urls[b]] })
-	if len(urls) > limit {
-		urls = urls[:limit]
-	}
-
-	hits := make([]Hit, 0, len(urls))
-	for _, u := range urls {
-		h := Hit{URL: u, Title: titles[u], Score: rrf[u], Snippet: snippets[u]}
-		if h.Title == "" {
-			var t, body string
-			if err := i.db.QueryRowContext(ctx,
-				`SELECT title, substr(body,1,240) FROM pages WHERE url = ?`, u).
-				Scan(&t, &body); err == nil {
-				h.Title = t
-				if h.Snippet == "" {
-					h.Snippet = body
-				}
-			} else if err != sql.ErrNoRows {
-				return nil, err
-			}
-		}
-		hits = append(hits, h)
-	}
-	return hits, nil
 }
