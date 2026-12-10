@@ -68,6 +68,9 @@ func (f *fetcher) transcript(ctx context.Context) (*Document, error) {
 
 // sessionRender drives an already-open named tab without fetching.
 func (f *fetcher) sessionRender(ctx context.Context) (*Document, error) {
+	if err := f.preflight(ctx); err != nil {
+		return nil, err
+	}
 	rdoc, err := render.Render(ctx, req2render(f.freq, nil))
 	if err != nil {
 		return nil, fmt.Errorf("page session %q: %w", f.freq.PageSession, err)

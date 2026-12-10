@@ -108,7 +108,8 @@ func (f *fetcher) pdfDocument(pg *fetched) (*Document, error) {
 func (f *fetcher) rawCodeDocument(doc *Document, finalURL *url.URL, body []byte) {
 	doc.Title = path.Base(finalURL.Path)
 	doc.Extractor = "raw"
-	doc.Markdown = "```" + langHint(finalURL.Path) + "\n" + string(body) + "\n```"
+	fence := fenceFor(string(body))
+	doc.Markdown = fence + langHint(finalURL.Path) + "\n" + string(body) + "\n" + fence
 	doc.TextLength = len(doc.Markdown)
 	doc.TierUsed = "http"
 }

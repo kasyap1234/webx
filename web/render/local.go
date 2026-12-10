@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -104,7 +105,12 @@ func openTab(ctx context.Context, r *runtime, l *lease, req Request) (*tab, erro
 	}
 	return &tab{
 		page: s.page, sess: s, created: created,
-		close: func() { r.sessions.unlock(s) },
+		close: func() {
+			// Whatever the render left the tab on must not stay loaded
+			// between renders if the policy refuses it.
+			blankIfBlocked(s, req)
+			r.sessions.unlock(s)
+		},
 		abort: func() { r.sessions.discard(key, s) },
 	}, nil
 }
@@ -159,8 +165,11 @@ func renderPage(ctx context.Context, t *tab, req Request) (*Result, error) {
 	}
 	tel := startTelemetry(page, req)
 
-	stopGuard, err := setupGuard(ctx, page, req, res)
+	stopGuard, err := setupGuard(ctx, page, t.sess, req, res)
 	if err != nil {
+		if t.sess != nil && req.AllowURL != nil && t.abort != nil {
+			t.abort() // a tab that cannot be guarded must not stay alive
+		}
 		return nil, err
 	}
 	defer stopGuard()
@@ -175,6 +184,11 @@ func renderPage(ctx context.Context, t *tab, req Request) (*Result, error) {
 			return nil, err
 		}
 	}
+	// A live session tab may be sitting on a page the policy refuses (a prior
+	// render, a timer-driven navigation): act on nothing until it is vetted.
+	if err := checkSessionURL(ctx, page, t.sess, req); err != nil {
+		return nil, err
+	}
 	for i := 0; i < req.Scrolls; i++ {
 		if err := scrollPass(ctx, page, req); err != nil {
 			return nil, fmt.Errorf("scroll: %w", err)
@@ -185,6 +199,10 @@ func renderPage(ctx context.Context, t *tab, req Request) (*Result, error) {
 		return nil, fmt.Errorf("actions: %w", err)
 	}
 	res.Screenshot = png
+	// Actions can navigate; vet the final page before anything is read off it.
+	if err := checkSessionURL(ctx, page, t.sess, req); err != nil {
+		return nil, err
+	}
 	if err := capture(ctx, page, t.sess, req, res); err != nil {
 		return nil, err
 	}
@@ -195,10 +213,21 @@ func renderPage(ctx context.Context, t *tab, req Request) (*Result, error) {
 // setupGuard installs the request interceptor (SSRF policy + ad/media
 // filters) when the request asks for one. A security policy that cannot be
 // installed fails the render; a cosmetic filter degrades to a warning.
-func setupGuard(ctx context.Context, page *rod.Page, req Request, res *Result) (func(), error) {
+func setupGuard(ctx context.Context, page *rod.Page, sess *pageSession, req Request, res *Result) (func(), error) {
+	if sess != nil {
+		if g := sess.currentGuard(); g != nil {
+			// The tab already carries its interceptor: re-aim it at this
+			// render's filters and hand it back clean afterwards.
+			g.configure(req)
+			return func() { g.configure(Request{}) }, nil
+		}
+	}
 	g := newGuard(req)
 	if g == nil {
 		return func() {}, nil
+	}
+	if sess != nil && g.enforcing() {
+		return persistGuard(ctx, sess, g)
 	}
 	detach, err := g.install(page)
 	if err != nil {
@@ -224,6 +253,107 @@ func setupGuard(ctx context.Context, page *rod.Page, req Request, res *Result) (
 		defer cancel()
 		_ = proto.PageRemoveScriptToEvaluateOnNewDocument{Identifier: script.Identifier}.Call(page.Context(fresh))
 	}, nil
+}
+
+// persistGuard installs the interceptor on a session tab and keeps it there
+// until the tab is discarded or closed: between renders the page's own timers
+// and requests keep running, so an SSRF policy that only lived for one render
+// would leave the tab free to reach internal hosts. The Fetch router and the
+// WebSocket block are bound to a context of their own, not the render's, and
+// the render deadline only bounds the installation itself.
+func persistGuard(ctx context.Context, sess *pageSession, g *guard) (func(), error) {
+	ictx, cancel := context.WithCancel(context.Background())
+	stopWatch := context.AfterFunc(ctx, cancel)
+	page := sess.page.Context(ictx)
+	detach, err := g.install(page)
+	if err == nil {
+		if _, err = (proto.PageAddScriptToEvaluateOnNewDocument{Source: blockWebSocketJS}).Call(page); err != nil {
+			detach()
+			err = fmt.Errorf("disable websockets: %w", err)
+		}
+	}
+	if !stopWatch() && err == nil { // deadline fired mid-install
+		detach()
+		err = ctx.Err()
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	sess.setGuard(g, func() { detach(); cancel() })
+	return func() { g.configure(Request{}) }, nil
+}
+
+// checkSessionURL refuses to act on a session tab whose current page the URL
+// policy rejects. Throwaway tabs are covered by the interceptor alone — their
+// only page is the one this render navigated to.
+func checkSessionURL(ctx context.Context, page *rod.Page, sess *pageSession, req Request) error {
+	if sess == nil {
+		return nil
+	}
+	allow := sessionAllow(sess, req)
+	if allow == nil {
+		return nil
+	}
+	cur, err := currentURL(page)
+	if err != nil {
+		return fmt.Errorf("page session: read current url: %w", err)
+	}
+	if err := vetURL(ctx, allow, cur); err != nil {
+		return fmt.Errorf("blocked %s: %w", cur, err)
+	}
+	return nil
+}
+
+// sessionAllow is the policy in force for a session tab: the installed
+// guard's when there is one, else the request's.
+func sessionAllow(sess *pageSession, req Request) func(context.Context, string) error {
+	if g := sess.currentGuard(); g != nil {
+		if a := g.allowFn(); a != nil {
+			return a
+		}
+	}
+	return req.AllowURL
+}
+
+// blankIfBlocked navigates a session tab to about:blank when its current URL
+// fails the policy, so a refused page does not sit loaded between renders.
+// Best-effort, on its own short deadline (the render ctx may be spent).
+func blankIfBlocked(sess *pageSession, req Request) {
+	allow := sessionAllow(sess, req)
+	if allow == nil || sess.page == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
+	defer cancel()
+	page := sess.page.Context(ctx)
+	cur, err := currentURL(page)
+	if err == nil && vetURL(ctx, allow, cur) == nil {
+		return
+	}
+	_ = page.Navigate("about:blank")
+}
+
+// currentURL is the tab's live URL as the browser reports it.
+func currentURL(page *rod.Page) (string, error) {
+	info, err := page.Info()
+	if err != nil {
+		return "", err
+	}
+	return info.URL, nil
+}
+
+// vetURL runs the policy on a page URL; empty and non-network schemes
+// (about:blank, data:, blob:) need no decision.
+func vetURL(ctx context.Context, allow func(context.Context, string) error, rawURL string) error {
+	if rawURL == "" {
+		return nil
+	}
+	u, perr := url.Parse(rawURL)
+	if isLocalScheme(u, perr) {
+		return nil
+	}
+	return callPolicy(ctx, allow, rawURL)
 }
 
 // prepare applies stealth, emulation and cookies. Emulation overrides are

@@ -43,17 +43,16 @@ type segmenter struct {
 	para []string // current paragraph lines
 	item []string // current list item lines
 
-	inFence bool
-	code    []string // fence lines, opener first
+	fence fenceTracker
+	code  []string // fence lines, opener first
 
 	tableHead []string // header row + separator, once seen
 }
 
 func (s *segmenter) feed(line string) {
-	if s.inFence {
+	if s.fence.in() {
 		s.code = append(s.code, line)
-		if isFenceLine(line) {
-			s.inFence = false
+		if s.fence.step(line) {
 			s.emitCode()
 		}
 		return
@@ -63,9 +62,10 @@ func (s *segmenter) feed(line string) {
 	case t == "":
 		s.flushText()
 		s.tableHead = nil
-	case isFenceLine(line):
+	case fenceOpens(line):
 		s.flushAll()
-		s.inFence, s.code = true, []string{line}
+		s.fence.step(line)
+		s.code = []string{line}
 	case mdHeadingRe.MatchString(line):
 		s.flushAll()
 		m := mdHeadingRe.FindStringSubmatch(line)
@@ -77,7 +77,7 @@ func (s *segmenter) feed(line string) {
 		s.flushText()
 		s.tableHead = nil
 		s.item = []string{line}
-	case s.item != nil: // indented or lazy continuation of the open item
+	case len(s.item) > 0: // indented or lazy continuation of the open item
 		s.item = append(s.item, line)
 	default:
 		s.tableHead = nil
@@ -88,8 +88,8 @@ func (s *segmenter) feed(line string) {
 func (s *segmenter) flushAll() {
 	s.flushText()
 	s.tableHead = nil
-	if s.inFence { // unterminated fence: keep what we have
-		s.inFence = false
+	if s.fence.in() { // unterminated fence: keep what we have
+		s.fence = fenceTracker{}
 		s.emitCode()
 	}
 }
@@ -154,9 +154,10 @@ func (s *segmenter) emitCode() {
 	}
 	open := lines[0]
 	body := lines[1:]
-	closing := "```"
-	if isFenceLine(body[len(body)-1]) {
-		closing, body = body[len(body)-1], body[:len(body)-1]
+	closing := strings.TrimLeft(open, " \t")
+	closing = closing[:len(closing)-len(strings.TrimLeft(closing, closing[:1]))] // same char, same length as the opener
+	if last := body[len(body)-1]; isFenceCloser(open, last) {
+		closing, body = last, body[:len(body)-1]
 	}
 	var part []string
 	size := 0
@@ -174,6 +175,18 @@ func (s *segmenter) emitCode() {
 		size += len(l) + 1
 	}
 	flush()
+}
+
+// fenceOpens reports whether line opens a fenced code block.
+func fenceOpens(line string) bool {
+	var f fenceTracker
+	return f.step(line)
+}
+
+// isFenceCloser reports whether line closes the fence opened by open.
+func isFenceCloser(open, line string) bool {
+	var f fenceTracker
+	return f.step(open) && f.step(line)
 }
 
 // isListItem matches "- x", "* x", "+ x" and "1. x" / "1) x" markers.

@@ -24,6 +24,33 @@ type pageSession struct {
 	busy     chan struct{}                     // capacity 1: held while a render uses the tab
 	refs     map[string]proto.DOMBackendNodeID // @eN refs from the last a11y snapshot
 	dead     bool                              // creation failed or evicted; waiters must retry
+
+	gmu       sync.Mutex // guards guard/stopGuard (closeByName can race a render)
+	guard     *guard     // SSRF interceptor kept installed for the tab's whole life
+	stopGuard func()     // detaches guard; run when the tab is discarded or closed
+}
+
+// currentGuard returns the tab's long-lived interceptor, if one is installed.
+func (s *pageSession) currentGuard() *guard {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	return s.guard
+}
+
+// setGuard records the long-lived interceptor and how to detach it.
+func (s *pageSession) setGuard(g *guard, stop func()) {
+	s.gmu.Lock()
+	s.guard, s.stopGuard = g, stop
+	s.gmu.Unlock()
+}
+
+// takeStopGuard hands out (once) the detach func.
+func (s *pageSession) takeStopGuard() func() {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	stop := s.stopGuard
+	s.stopGuard = nil
+	return stop
 }
 
 type sessionKey struct {
@@ -42,6 +69,11 @@ type sessionStore struct {
 	janitor  bool
 	shutdown bool
 }
+
+var errSessionClosed = errors.New("render: page session closed while it was being created")
+
+// discardPage closes a tab nobody owns; a var so tests can observe it.
+var discardPage = closePage
 
 var errTooManySessions = errors.New("render: too many live page sessions, all busy")
 
@@ -83,7 +115,15 @@ func (st *sessionStore) open(ctx context.Context, key sessionKey, l *lease,
 				<-s.busy // wake waiters; they see dead and retry
 				return nil, false, perr
 			}
+			st.mu.Lock()
+			if s.dead { // closed (ClosePageSession, shutdown, eviction) mid-creation
+				st.mu.Unlock()
+				discardPage(page)
+				<-s.busy
+				return nil, false, errSessionClosed
+			}
 			s.page, s.lease = page, l.Retain()
+			st.mu.Unlock()
 			return s, true, nil
 		}
 		st.mu.Unlock()
@@ -239,6 +279,9 @@ func closeSessions(ctx context.Context, ss []*pageSession) {
 // closeSession closes the tab (bounded) and unpins its browser. Safe to call
 // on a session whose page never got created.
 func closeSession(ctx context.Context, s *pageSession) {
+	if stop := s.takeStopGuard(); stop != nil {
+		stop()
+	}
 	if s.page != nil {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = s.page.Context(cctx).Close()

@@ -120,14 +120,21 @@ func (p *pool) acquire(ctx context.Context, key poolKey) (*lease, error) {
 			p.release(e)
 			return nil, e.err
 		}
+		// A dead caller ctx makes Alive fail on its own; that says nothing
+		// about the browser, so never drop a healthy one because of it.
+		if err := ctx.Err(); err != nil {
+			p.release(e)
+			return nil, err
+		}
 		if e.h.Alive(ctx) {
 			return &lease{p: p, e: e}, nil
 		}
-		p.drop(e)
-		p.release(e)
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil { // ctx died during the probe
+			p.release(e)
 			return nil, err
 		}
+		p.drop(e)
+		p.release(e)
 	}
 	return nil, fmt.Errorf("render: %s browser keeps dying on launch", key.engine)
 }
