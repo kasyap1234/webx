@@ -31,7 +31,6 @@ var (
 	sLang        string
 	sExact       bool
 	sHighlights  bool
-	sFormat      string
 	sScrape      bool
 	sRerank      bool
 	sScrapeChars int
@@ -118,12 +117,12 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	} else {
 		resp = search.Search(cmd.Context(), req)
 	}
-	switch sFormat {
+	switch format {
 	case "json":
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)
-	case "md", "markdown":
+	case "text":
 		for name, e := range resp.Errors {
 			fmt.Fprintf(cmd.ErrOrStderr(), "webx: provider %s failed: %s\n", name, e)
 		}
@@ -157,7 +156,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown --format %q (want md|json)", sFormat)
+		return fmt.Errorf("unknown --format %q (want text|json)", format)
 	}
 }
 

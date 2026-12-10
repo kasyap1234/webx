@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -31,7 +32,16 @@ var mcpCmd = &cobra.Command{
 	Short: "Run webx as an MCP server (stdio) for coding agents",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return mcp.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
+		// Serve blocks reading stdin, which a signal can't interrupt — race it
+		// against the context so ^C / SIGTERM exits promptly.
+		done := make(chan error, 1)
+		go func() { done <- mcp.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout()) }()
+		select {
+		case err := <-done:
+			return err
+		case <-cmd.Context().Done():
+			return cmd.Context().Err()
+		}
 	},
 }
 
@@ -66,7 +76,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("load cite set: %w", err)
 		}
 		rep := eval.RunCite(set)
-		return evalOut(cmd, eJSON, rep)
+		return evalOut(cmd, eJSON || format == "json", rep)
 	}
 
 	if eExtract {
@@ -77,7 +87,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 		if eVs != "" {
 			engines, skipped := eval.EnginesFor(strings.Split(eVs, ","))
 			rep := eval.RunExtractCompare(cmd.Context(), set, engines, skipped, logf)
-			return evalOut(cmd, eJSON, rep)
+			return evalOut(cmd, eJSON || format == "json", rep)
 		}
 		rep := eval.RunExtract(cmd.Context(), set, logf)
 		fmt.Fprint(cmd.OutOrStdout(), rep.Text())
@@ -116,10 +126,10 @@ func runEval(cmd *cobra.Command, args []string) error {
 	if eVs != "" {
 		engines, skipped := eval.EnginesFor(strings.Split(eVs, ","))
 		rep := eval.RunCompare(cmd.Context(), set, eNum, providers, engines, skipped, logf)
-		return evalOut(cmd, eJSON, rep)
+		return evalOut(cmd, eJSON || format == "json", rep)
 	}
 	rep := eval.Run(cmd.Context(), set, eNum, providers, eWorkers, logf)
-	return evalOut(cmd, eJSON, rep)
+	return evalOut(cmd, eJSON || format == "json", rep)
 }
 
 // evalOut prints the text report, or JSON when --json is set (agent pipelines
@@ -446,6 +456,9 @@ func remoteCrawl(cmd *cobra.Command, c *client.Client, args []string) error {
 	if err != nil {
 		return err
 	}
+	if format == "json" {
+		return printJSON(cmd, pages)
+	}
 	for _, p := range pages {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\n      %s\n", p.URL, p.Title)
 	}
@@ -537,7 +550,6 @@ var batchCmd = &cobra.Command{
 
 var (
 	bConcurrency int
-	bFormat      string
 )
 
 func runBatch(cmd *cobra.Command, args []string) error {
@@ -566,6 +578,9 @@ func runBatch(cmd *cobra.Command, args []string) error {
 		fmt.Fprint(cmd.ErrOrStderr(), "\r                          \r")
 		if err != nil {
 			return err
+		}
+		if format == "json" {
+			return printJSON(cmd, pages)
 		}
 		for _, p := range pages {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", p.URL)
@@ -601,12 +616,12 @@ func runBatch(cmd *cobra.Command, args []string) error {
 	for _, r := range results {
 		if r.err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "webx: %s: %v\n", urls[r.idx], r.err)
-			if bFormat == "json" {
+			if format == "json" {
 				enc.Encode(map[string]any{"url": urls[r.idx], "error": r.err.Error()})
 			}
 			continue
 		}
-		if bFormat == "json" {
+		if format == "json" {
 			enc.Encode(r.doc)
 		} else {
 			fmt.Fprintf(cmd.OutOrStdout(), "── %s ──\n%s\n\n", r.doc.FinalURL, r.doc.Markdown)
@@ -629,5 +644,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		Addr: serveAddr, Handler: srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-	return httpSrv.ListenAndServe()
+	errc := make(chan error, 1)
+	go func() { errc <- httpSrv.ListenAndServe() }()
+	select {
+	case err := <-errc:
+		return err
+	case <-cmd.Context().Done(): // SIGINT/SIGTERM: drain in-flight requests, then exit cleanly
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return httpSrv.Shutdown(sctx)
+	}
 }
