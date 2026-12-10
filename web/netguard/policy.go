@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -49,22 +48,6 @@ type Policy struct {
 	Allow        []string // when non-empty, only these domains (and subdomains) pass
 	Deny         []string // these domains (and subdomains) are refused
 	Resolver     Resolver // nil → DefaultResolver
-}
-
-// FromEnv builds a policy from WEBX_BLOCK_PRIVATE, WEBX_ALLOW_DOMAINS and
-// WEBX_DENY_DOMAINS. Private-address blocking defaults ON; opt out with
-// WEBX_BLOCK_PRIVATE=0 for intranet deployments.
-func FromEnv() *Policy {
-	p := &Policy{
-		BlockPrivate: true,
-		Allow:        SplitCSV(os.Getenv("WEBX_ALLOW_DOMAINS")),
-		Deny:         SplitCSV(os.Getenv("WEBX_DENY_DOMAINS")),
-	}
-	switch strings.ToLower(os.Getenv("WEBX_BLOCK_PRIVATE")) {
-	case "0", "false", "off":
-		p.BlockPrivate = false
-	}
-	return p
 }
 
 // SplitCSV splits a comma list into trimmed, lowercased, non-empty items.

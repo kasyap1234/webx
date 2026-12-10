@@ -48,7 +48,7 @@ func (s *Server) keysCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing, err := s.store.ListKeys(r.Context()); err == nil &&
 		len(existing) >= license.FreeMaxKeys && !s.license.Allows(license.FeatMultiKey) {
-		writeLicenseErr(w, fmt.Sprintf(
+		s.writeLicenseErr(w, fmt.Sprintf(
 			"free tier allows %d API keys — set WEBX_LICENSE for more", license.FreeMaxKeys))
 		return
 	}
@@ -58,7 +58,7 @@ func (s *Server) keysCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if role == "admin" && !s.license.Allows(license.FeatRBAC) {
-		writeLicenseErr(w, "admin roles require a license (rbac)")
+		s.writeLicenseErr(w, "admin roles require a license (rbac)")
 		return
 	}
 	raw := "webx_" + randHex(24)
@@ -130,7 +130,7 @@ func (s *Server) keysPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Role != nil && *req.Role == "admin" && !s.license.Allows(license.FeatRBAC) {
-		writeLicenseErr(w, "admin roles require a license (rbac)")
+		s.writeLicenseErr(w, "admin roles require a license (rbac)")
 		return
 	}
 	id := r.PathValue("id")
@@ -200,7 +200,7 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.license.Allows(license.FeatAudit) {
-		writeLicenseErr(w, "audit log requires a license")
+		s.writeLicenseErr(w, "audit log requires a license")
 		return
 	}
 	if !s.canManage(r) {

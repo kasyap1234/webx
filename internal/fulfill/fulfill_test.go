@@ -191,7 +191,8 @@ func TestFulfillMailboxAndDedup(t *testing.T) {
 		t.Fatalf("expected 1 license file, got %d", len(files))
 	}
 	raw, _ := os.ReadFile(files[0])
-	t.Setenv("WEBX_LICENSE_PUBKEY", base64.StdEncoding.EncodeToString(ed25519.PrivateKey(priv).Public().(ed25519.PublicKey)))
+	prev := license.SetPublicKey(ed25519.PrivateKey(priv).Public().(ed25519.PublicKey))
+	t.Cleanup(func() { license.SetPublicKey(prev) })
 	l, err := license.Parse(raw)
 	if err != nil || l.Tier != "pro" {
 		t.Fatalf("minted license invalid: %v", err)

@@ -6,10 +6,8 @@ import (
 	"hash/fnv"
 	"math"
 	"net/url"
-	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,9 +111,9 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 	}
 	conc := req.Concurrency
 	if conc <= 0 {
-		conc = 4
-		if v, err := strconv.Atoi(os.Getenv("WEBX_CRAWL_CONCURRENCY")); err == nil && v > 0 {
-			conc = v
+		conc = defaultCrawlConc
+		if n := current().CrawlConcurrency; n > 0 {
+			conc = n
 		}
 	}
 	seen := map[string]bool{NormalizeURL(start.String()): true}

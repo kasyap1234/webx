@@ -179,7 +179,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 	// ZDR is the enterprise retention promise — refuse rather than silently
 	// persist when the license doesn't cover it.
 	if req.ZDR && !s.license.Allows(license.FeatZDR) {
-		writeLicenseErr(w, "zdr requires an enterprise license")
+		s.writeLicenseErr(w, "zdr requires an enterprise license")
 		return
 	}
 

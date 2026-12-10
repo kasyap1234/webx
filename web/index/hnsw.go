@@ -17,9 +17,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
 	"slices"
-	"strconv"
 	"sync"
 )
 
@@ -37,10 +35,10 @@ const (
 	defaultANNMin = 250_000
 )
 
-// annMin returns the build threshold (WEBX_ANN_MIN overrides, for tests/tuning).
+// annMin returns the build threshold (Settings.ANNMin overrides, for tests/tuning).
 func annMin() int {
-	if v, err := strconv.Atoi(os.Getenv("WEBX_ANN_MIN")); err == nil && v > 0 {
-		return v
+	if n := current().ANNMin; n > 0 {
+		return n
 	}
 	return defaultANNMin
 }

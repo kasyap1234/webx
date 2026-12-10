@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,25 +15,18 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 )
 
-func TestConfigFromEnv(t *testing.T) {
-	env := func(m map[string]string) func(string) string {
-		return func(k string) string { return m[k] }
-	}
-	def := configFromEnv(env(nil))
+func TestSettingsResolve(t *testing.T) {
+	def := Settings{}.resolve()
 	if def.browsers != 2 || def.tabs != 8 || def.sessions != 8 || def.sessionTTL != 10*time.Minute || !def.headless {
 		t.Fatalf("defaults = %+v", def)
 	}
-	got := configFromEnv(env(map[string]string{
-		envBrowsers: "5", envTabs: "3", envSessions: "1", envSessionTTL: "90s", envHeadful: "true",
-	}))
+	got := Settings{Browsers: 5, Tabs: 3, Sessions: 1, SessionTTL: 90 * time.Second, Headful: true}.resolve()
 	if got.browsers != 5 || got.tabs != 3 || got.sessions != 1 || got.sessionTTL != 90*time.Second || got.headless {
-		t.Fatalf("parsed = %+v", got)
+		t.Fatalf("resolved = %+v", got)
 	}
-	bad := configFromEnv(env(map[string]string{
-		envBrowsers: "0", envTabs: "-4", envSessions: "x", envSessionTTL: "-1s",
-	}))
+	bad := Settings{Browsers: 0, Tabs: -4, Sessions: -1, SessionTTL: -time.Second}.resolve()
 	if bad != def {
-		t.Fatalf("invalid values must fall back to defaults, got %+v", bad)
+		t.Fatalf("non-positive limits must fall back to defaults, got %+v", bad)
 	}
 }
 
@@ -70,8 +64,6 @@ func TestBrowserKeyIdentity(t *testing.T) {
 }
 
 func TestEngineName(t *testing.T) {
-	t.Setenv("WEBX_RENDER_ENGINE", "")
-	t.Setenv("WEBX_CDP_URL", "")
 	cases := []struct {
 		req  Request
 		want string
@@ -87,9 +79,9 @@ func TestEngineName(t *testing.T) {
 			t.Errorf("engineName(%+v) = %s, want %s", c.req, got, c.want)
 		}
 	}
-	t.Setenv("WEBX_RENDER_ENGINE", "light")
+	testconf.Update(t, Configure, func(s *Settings) { s.Engine = "light" })
 	if engineName(Request{}) != "lightpanda" {
-		t.Error("env engine ignored")
+		t.Error("configured engine ignored")
 	}
 }
 
@@ -423,7 +415,6 @@ func TestRenderRemoteHonoursURLPolicy(t *testing.T) {
 }
 
 func TestRenderRecoversPanics(t *testing.T) {
-	t.Setenv("WEBX_RENDER_URL", "")
 	res, err := Render(context.Background(), Request{
 		URL:      "https://example.com",
 		AllowURL: func(context.Context, string) error { panic("policy exploded") },

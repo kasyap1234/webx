@@ -8,7 +8,6 @@ package serve
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,22 +81,11 @@ func (m *metrics) render(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(b.String()))
 }
 
-// metricsPublic reports whether /metrics may skip authentication
-// (WEBX_METRICS_PUBLIC=1) — off by default since route labels and queue
-// depth are operational data.
-func metricsPublic() bool {
-	switch strings.ToLower(os.Getenv("WEBX_METRICS_PUBLIC")) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
 // metricsHandler exposes Prometheus-format counters plus queue-depth gauges.
 // Behind the auth chain, it additionally demands an admin when credentials
 // are configured, unless WEBX_METRICS_PUBLIC is set.
 func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
-	if !s.metricsPublic && s.auth.required(r.Context()) && !s.canManage(r) {
+	if !s.opts.MetricsPublic && s.auth.required(r.Context()) && !s.canManage(r) {
 		writeErr(w, http.StatusForbidden, "metrics need an admin key")
 		return
 	}

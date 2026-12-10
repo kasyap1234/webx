@@ -12,7 +12,6 @@ import (
 // TestExportThenPull publishes a pack the way CI does (Export into a release
 // directory, merged with a previous index) and installs it the way users do.
 func TestExportThenPull(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	site := newDocsSite(t)
 	builder := Store{Dir: t.TempDir()}
 	buildDemo(t, builder, site, "1.0.0")

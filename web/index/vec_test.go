@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -237,7 +238,7 @@ func TestHNSWDeterministicBuild(t *testing.T) {
 // End to end: BuildANN persists, a reopened Index loads the graph and
 // QuerySemantic goes through it; a new write invalidates it (exact fallback).
 func TestBuildANNPersistsAndInvalidates(t *testing.T) {
-	t.Setenv("WEBX_ANN_MIN", "10")
+	testconf.Update(t, Configure, func(s *Settings) { s.ANNMin = 10 })
 	useEmbedStub(t, newEmbedStub(t))
 	ctx := context.Background()
 	idx := openTemp(t)
@@ -272,7 +273,7 @@ func TestBuildANNPersistsAndInvalidates(t *testing.T) {
 		t.Fatal("stale graph still used after the corpus changed")
 	}
 	// Below the threshold the graph is dropped.
-	t.Setenv("WEBX_ANN_MIN", "1000000")
+	testconf.Update(t, Configure, func(s *Settings) { s.ANNMin = 1000000 })
 	if err := idx.BuildANN(ctx); err != nil {
 		t.Fatal(err)
 	}

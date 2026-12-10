@@ -78,7 +78,7 @@ func enrich(ctx context.Context, results []Result, req Request) ([]Result, int) 
 // the query. With an embedder configured it's semantic cosine (query ×
 // content, one batch call); otherwise it falls back to lexical coverage.
 func rerankResults(ctx context.Context, results []Result, req Request, contents map[int]string) {
-	if eb := index.EmbedBatchFromEnv(); eb != nil {
+	if eb := index.EmbedBatch(); eb != nil {
 		texts := make([]string, 0, len(results)+1)
 		idxs := make([]int, 0, len(results))
 		texts = append(texts, req.Query)

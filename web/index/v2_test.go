@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"fmt"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"math"
 	"path/filepath"
 	"strings"
@@ -324,7 +325,7 @@ func TestTruncateUTF8(t *testing.T) {
 func TestEmbedInputsAreRuneSafe(t *testing.T) {
 	body := "# H\n\n" + strings.Repeat("日本語😀", 900) // far beyond the per-chunk caps
 	for _, mode := range []string{"chunk", "page"} {
-		t.Setenv("WEBX_INDEX_EMBED", mode)
+		testconf.Update(t, Configure, func(s *Settings) { s.PageEmbed = mode == "page" })
 		for _, sp := range chunkSpecs("タイトル", body) {
 			if !utf8.ValidString(sp.embedText) || !utf8.ValidString(sp.excerpt) {
 				t.Fatalf("%s mode produced invalid UTF-8", mode)

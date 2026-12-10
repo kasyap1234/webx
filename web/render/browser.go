@@ -31,7 +31,7 @@ var (
 
 func getRuntime() *runtime {
 	rtOnce.Do(func() {
-		cfg := configFromEnv(os.Getenv)
+		cfg := current().resolve()
 		rt = &runtime{
 			cfg:      cfg,
 			browsers: newPool(cfg.browsers, launchBrowser),
@@ -69,10 +69,10 @@ func browserKey(req Request, cfg config) poolKey {
 		return poolKey{engine: "cdp", endpoint: cdp}
 	}
 	if engineName(req) == "lightpanda" {
-		return poolKey{engine: "lightpanda", endpoint: os.Getenv("WEBX_LIGHTPANDA_URL")}
+		return poolKey{engine: "lightpanda", endpoint: current().LightpandaURL}
 	}
 	return poolKey{
-		engine: "chrome", endpoint: os.Getenv("WEBX_CHROME_BIN"),
+		engine: "chrome", endpoint: current().ChromeBin,
 		proxy: req.Proxy, profile: req.Profile,
 		stealth: req.Stealth, skipTLS: req.SkipTLS, headless: cfg.headless,
 	}
@@ -82,7 +82,7 @@ func cdpEndpoint(req Request) string {
 	if req.CDPURL != "" {
 		return req.CDPURL
 	}
-	return os.Getenv("WEBX_CDP_URL")
+	return current().CDPURL
 }
 
 // launchBrowser is the pool's launchFunc: it dispatches on the engine.
@@ -239,7 +239,7 @@ func sanitizeName(s string) string {
 // chromeAvailable reports whether a local Chrome can be launched without a
 // download — Available()'s browser half, reused by tests to skip cleanly.
 func chromeAvailable() bool {
-	if os.Getenv("WEBX_CHROME_BIN") != "" {
+	if current().ChromeBin != "" {
 		return true
 	}
 	_, ok := launcher.LookPath()

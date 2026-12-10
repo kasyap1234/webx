@@ -329,9 +329,6 @@ func TestReadToolQueryReturnsHighlights(t *testing.T) {
 }
 
 func TestReadToolQuestionWithoutLLM(t *testing.T) {
-	for _, k := range []string{"WEBX_LLM_BASE", "WEBX_LLM_MODEL", "WEBX_LLM_KEY"} {
-		t.Setenv(k, "")
-	}
 	m := callTool(t, testServer("", readDeps()), v20251125, "webx_read", `{"url":"https://x.dev","question":"how do I deploy?"}`)
 	sc := m["structuredContent"].(map[string]any)
 	if v, has := sc["answer"]; !has || v != nil {
@@ -617,10 +614,8 @@ func TestHTTPOriginValidation(t *testing.T) {
 	}
 }
 
-func TestHTTPOriginEnv(t *testing.T) {
-	t.Setenv("WEBX_CORS_ORIGINS", "https://a.example, https://b.example")
-	t.Setenv("WEBX_MCP_ORIGINS", "https://c.example")
-	s := NewFromEnv()
+func TestHTTPOriginOption(t *testing.T) {
+	s := New(Options{Origins: []string{"https://a.example", "https://b.example", "https://c.example"}})
 	for o, want := range map[string]bool{"https://a.example": true, "https://b.example": true, "https://c.example": true, "https://d.example": false} {
 		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		r.Header.Set("Origin", o)
@@ -743,8 +738,8 @@ func TestHTTPProgressOverSSE(t *testing.T) {
 // ── misc ─────────────────────────────────────────────────────────────────
 
 func TestStreamableHandlerDefaultsAreSafe(t *testing.T) {
-	// serve.go mounts this; it must construct without env and enforce Origin.
-	h := StreamableHandler()
+	// serve.go mounts this; zero options must still enforce Origin.
+	h := StreamableHandler(Options{})
 	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(pingBody))
 	r.Header.Set("Origin", "https://evil.example")
 	w := httptest.NewRecorder()

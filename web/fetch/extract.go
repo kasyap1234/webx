@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -50,39 +48,9 @@ type ExtractResult struct {
 	Err   string         `json:"err,omitempty"`
 }
 
-func llmBase() string {
-	if b := os.Getenv("WEBX_LLM_BASE"); b != "" {
-		return strings.TrimRight(b, "/")
-	}
-	return "http://localhost:11434/v1"
-}
-
-func llmModel() string {
-	if m := os.Getenv("WEBX_LLM_MODEL"); m != "" {
-		return m
-	}
-	return "llama3.1"
-}
-
-func llmMaxTokens() int {
-	if v := os.Getenv("WEBX_LLM_MAX_TOKENS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 4096
-}
-
-func llmTimeout() time.Duration {
-	if v := os.Getenv("WEBX_LLM_TIMEOUT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return time.Duration(n) * time.Second
-		}
-	}
-	return 120 * time.Second
-}
-
-var extractClient = &http.Client{Timeout: llmTimeout()}
+// extractClient carries no client-level timeout: callers bound each request
+// with llmTimeout so a reconfigured value applies immediately.
+var extractClient = &http.Client{}
 
 // LLMChat is the shared OpenAI-compatible chat call — extract, summarize,
 // and research all ride on it. Returns the assistant message text.
@@ -145,6 +113,8 @@ func llmRequest(ctx context.Context, sys, user string, jsonMode, noFormat bool) 
 	if jsonMode && !noFormat {
 		payload["response_format"] = map[string]string{"type": "json_object"}
 	}
+	ctx, cancel := context.WithTimeout(ctx, llmTimeout())
+	defer cancel()
 	body, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		llmBase()+"/chat/completions", bytes.NewReader(body))
@@ -152,7 +122,7 @@ func llmRequest(ctx context.Context, sys, user string, jsonMode, noFormat bool) 
 		return "", 0, nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if k := os.Getenv("WEBX_LLM_KEY"); k != "" {
+	if k := current().LLM.Key; k != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+k)
 	}
 	resp, err := extractClient.Do(httpReq)
@@ -199,11 +169,13 @@ func llmRequest(ctx context.Context, sys, user string, jsonMode, noFormat bool) 
 // and that WEBX_LLM_MODEL exists without spending tokens.
 func LLMHealth(ctx context.Context) (ok bool, latency time.Duration, note string) {
 	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, llmTimeout())
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, llmBase()+"/models", nil)
 	if err != nil {
 		return false, 0, err.Error()
 	}
-	if k := os.Getenv("WEBX_LLM_KEY"); k != "" {
+	if k := current().LLM.Key; k != "" {
 		req.Header.Set("Authorization", "Bearer "+k)
 	}
 	resp, err := extractClient.Do(req)

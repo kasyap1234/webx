@@ -5,7 +5,6 @@ package serve
 import (
 	"encoding/json"
 	"net/http"
-	"os"
 
 	"github.com/kasyap1234/webx/web/fetch"
 )
@@ -25,21 +24,12 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 
 // writeLicenseErr is writeErr for gated features — the 402 body carries where
 // to buy a license so a blocked request is also the upsell.
-func writeLicenseErr(w http.ResponseWriter, msg string) {
+func (s *Server) writeLicenseErr(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusPaymentRequired)
 	json.NewEncoder(w).Encode(map[string]any{
-		"success": false, "error": msg, "upgrade": upgradeURL(),
+		"success": false, "error": msg, "upgrade": s.opts.UpgradeURL,
 	})
-}
-
-// upgradeURL is where a free-tier deployment's operators buy a license.
-// Operators reselling webx override it with WEBX_UPGRADE_URL.
-func upgradeURL() string {
-	if u := os.Getenv("WEBX_UPGRADE_URL"); u != "" {
-		return u
-	}
-	return "https://github.com/kasyap1234/webx#pricing"
 }
 
 // needStore writes a 503 and returns false when no job store is attached —

@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -103,18 +104,16 @@ func TestGatherCollectsErrorsAndResults(t *testing.T) {
 }
 
 func TestTimeoutsResolution(t *testing.T) {
-	t.Setenv(providerTimeoutEnv, "")
-	t.Setenv(searchTimeoutEnv, "")
 	p, o := timeouts(Request{})
 	if p != defaultProviderTimeout || o != defaultSearchTimeout {
 		t.Fatalf("defaults: %v %v", p, o)
 	}
-	t.Setenv(providerTimeoutEnv, "2500ms")
+	testconf.Update(t, Configure, func(s *Settings) { s.ProviderTimeout = 2500 * time.Millisecond })
 	if p, _ := timeouts(Request{}); p != 2500*time.Millisecond {
-		t.Fatalf("env: %v", p)
+		t.Fatalf("settings: %v", p)
 	}
 	if p, _ := timeouts(Request{ProviderTimeout: time.Second}); p != time.Second {
-		t.Fatalf("request beats env: %v", p)
+		t.Fatalf("request beats settings: %v", p)
 	}
 	if p, o := timeouts(Request{ProviderTimeout: time.Minute, Timeout: time.Second}); o < p {
 		t.Fatalf("overall %v shorter than per-provider %v", o, p)

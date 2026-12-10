@@ -78,9 +78,9 @@ func ParseSpec(arg string) (Spec, error) {
 // <Dir>/<eco>/<lib>/<version>.db plus <version>.json.
 type Store struct{ Dir string }
 
-// DefaultDir honors WEBX_DOCS_DIR, else ~/.webx/docs.
+// DefaultDir is Settings.Dir, else ~/.webx/docs.
 func DefaultDir() string {
-	if d := os.Getenv("WEBX_DOCS_DIR"); d != "" {
+	if d := current().Dir; d != "" {
 		return d
 	}
 	home, err := os.UserHomeDir()

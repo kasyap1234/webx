@@ -9,9 +9,9 @@ import (
 	"sync"
 )
 
-// Serve runs a default (environment-configured) server over stdio.
-func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
-	return NewFromEnv().Serve(ctx, r, w)
+// Serve runs a server built from o over stdio.
+func Serve(ctx context.Context, o Options, r io.Reader, w io.Writer) error {
+	return New(o).Serve(ctx, r, w)
 }
 
 // Serve reads newline-delimited JSON-RPC from r and writes responses to w

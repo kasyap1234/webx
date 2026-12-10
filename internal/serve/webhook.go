@@ -15,7 +15,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -115,7 +114,7 @@ func (h *webhookSender) deliver(hook, jobID, secret string) {
 		return
 	}
 	if secret == "" {
-		secret = os.Getenv("WEBX_WEBHOOK_SECRET")
+		secret = h.s.opts.WebhookSecret
 	}
 	for attempt := 0; attempt < webhookAttempts; attempt++ {
 		if attempt > 0 {

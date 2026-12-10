@@ -40,7 +40,13 @@ func TestMain(m *testing.M) {
 // the ledger flushes before the store closes.
 func newServer(t *testing.T, st store.Store) *Server {
 	t.Helper()
-	s := New(st)
+	return newServerWith(t, st, Options{})
+}
+
+// newServerWith is newServer with explicit options.
+func newServerWith(t *testing.T, st store.Store, o Options) *Server {
+	t.Helper()
+	s := New(st, o)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

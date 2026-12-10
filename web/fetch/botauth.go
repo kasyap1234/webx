@@ -48,7 +48,8 @@ var (
 // botSignerLoaded caches the env-configured signer, keyed on the env pair —
 // reloads when the configuration changes (tests, late env setup).
 func botSignerLoaded() *botSigner {
-	keyPath, dir := os.Getenv("WEBX_BOT_KEY"), os.Getenv("WEBX_BOT_DIRECTORY")
+	s := current()
+	keyPath, dir := s.BotKey, s.BotDirectory
 	signerMu.Lock()
 	defer signerMu.Unlock()
 	if keyPath+"|"+dir == signerEnv {

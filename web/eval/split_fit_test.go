@@ -143,7 +143,6 @@ func TestFitWritesLoadableWeightsFile(t *testing.T) {
 	if err := w.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(search.WeightsEnv, path)
 	got, err := search.LoadWeights(path)
 	if err != nil || got.Providers["ddg"] != w.Providers["ddg"] {
 		t.Fatalf("round trip: %+v %v", got, err)

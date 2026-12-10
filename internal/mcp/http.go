@@ -27,9 +27,9 @@ const (
 	allowedMethodsRH = "POST, DELETE"
 )
 
-// StreamableHandler serves the MCP Streamable HTTP transport for a default
-// (environment-configured) server. Mount it at /mcp.
-func StreamableHandler() http.Handler { return NewFromEnv().HTTPHandler() }
+// StreamableHandler serves the MCP Streamable HTTP transport for a server
+// built from o. Mount it at /mcp.
+func StreamableHandler(o Options) http.Handler { return New(o).HTTPHandler() }
 
 // HTTPHandler returns the Streamable HTTP handler for s.
 func (s *Server) HTTPHandler() http.Handler {

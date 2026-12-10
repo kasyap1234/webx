@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,9 +23,7 @@ func stubReadPage(t *testing.T) {
 
 func noLLM(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"WEBX_LLM_BASE", "WEBX_LLM_MODEL", "WEBX_LLM_KEY"} {
-		t.Setenv(k, "")
-	}
+	testconf.Set(t, fetch.Configure, fetch.Settings{})
 }
 
 func dataOf(t *testing.T, out map[string]any) map[string]any {
@@ -94,8 +93,7 @@ func TestScrapeQuestionWithLLMVerifiesCitations(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"The rate limit is 100 requests per minute per key [1]."}}]}`))
 	}))
 	defer llm.Close()
-	t.Setenv("WEBX_LLM_BASE", llm.URL)
-	t.Setenv("WEBX_LLM_MODEL", "stub")
+	testconf.Update(t, fetch.Configure, func(s *fetch.Settings) { s.LLM.Base, s.LLM.Model = llm.URL, "stub" })
 	srv, _ := testServer(t)
 	_, out := post(t, srv.URL+"/scrape", `{"url":"https://x.example","formats":["question"],"question":"what is the rate limit?"}`)
 	d := dataOf(t, out)

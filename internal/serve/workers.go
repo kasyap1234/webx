@@ -265,7 +265,7 @@ func (s *Server) runCrawl(run *jobRun) {
 	}
 	var embedder func(context.Context, string) ([]float32, error)
 	if p.Semantic {
-		if embedder = index.EmbedderFromEnv(); embedder == nil {
+		if embedder = index.Embedder(); embedder == nil {
 			run.fail("semantic:true needs WEBX_EMBED_MODEL (+optional WEBX_EMBED_BASE/KEY)")
 			return
 		}

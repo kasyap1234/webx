@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ import (
 func engineName(req Request) string {
 	e := req.Engine
 	if e == "" {
-		e = os.Getenv("WEBX_RENDER_ENGINE")
+		e = current().Engine
 	}
 	if e == "light" || e == "lightpanda" {
 		return "lightpanda"
@@ -55,7 +54,7 @@ func launchLightpanda(ctx context.Context) (handle, error) {
 }
 
 func lightCDP(ctx context.Context) (ws string, cmd *exec.Cmd, err error) {
-	if ep := os.Getenv("WEBX_LIGHTPANDA_URL"); ep != "" {
+	if ep := current().LightpandaURL; ep != "" {
 		ws, _, err = cdpVersion(ctx, ep)
 		return ws, nil, err
 	}

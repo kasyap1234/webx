@@ -38,9 +38,9 @@ type indexEntry struct {
 	elem *list.Element // guarded by indexSet.mu
 }
 
-func newIndexSet() *indexSet {
+func newIndexSet(max int) *indexSet {
 	return &indexSet{
-		max:     envInt("WEBX_TENANT_INDEX_MAX", defaultTenantIndexMax),
+		max:     max,
 		open:    index.Open,
 		entries: map[string]*indexEntry{},
 		lru:     list.New(),
@@ -50,7 +50,7 @@ func newIndexSet() *indexSet {
 func indexPath(owner string) (string, bool) {
 	switch owner {
 	case "", envKeyID:
-		return index.DefaultPathEnv(), true
+		return index.ConfiguredPath(), true
 	}
 	if !sessionNameRe.MatchString(owner) {
 		return "", false

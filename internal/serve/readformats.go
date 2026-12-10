@@ -69,7 +69,7 @@ func (sp readSpec) apply(ctx context.Context, md string, data map[string]any) {
 		return
 	}
 	opts := fetch.HighlightOptions{Budget: sp.budget}
-	if eb := index.EmbedBatchFromEnv(); eb != nil {
+	if eb := index.EmbedBatch(); eb != nil {
 		opts.Embed = eb
 	}
 	if sp.question != "" {

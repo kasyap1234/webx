@@ -26,7 +26,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -40,38 +39,41 @@ type embedder struct {
 	hc    *http.Client
 }
 
-func embedFromEnv() *embedder {
-	model := os.Getenv("WEBX_EMBED_MODEL")
+// newEmbedder builds the embedder from Settings; nil when no model is set.
+func newEmbedder() *embedder {
+	s := current()
+	model := s.EmbedModel
 	if model == "" {
 		return nil
 	}
-	base := os.Getenv("WEBX_EMBED_BASE")
+	base := s.EmbedBase
 	if base == "" {
 		base = "http://localhost:11434/v1" // Ollama's OpenAI-compat surface
 	}
 	return &embedder{
-		base: strings.TrimSuffix(base, "/"), key: os.Getenv("WEBX_EMBED_KEY"),
+		base: strings.TrimSuffix(base, "/"), key: s.EmbedKey,
 		model: model, hc: &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
 // SemanticEnabled reports whether embedding is configured.
-func SemanticEnabled() bool { return embedFromEnv() != nil }
+func SemanticEnabled() bool { return newEmbedder() != nil }
 
-// EmbedderFromEnv exposes the embedder as a plain func — fetch's focused
+// Embedder exposes the configured embedder as a plain func — fetch's focused
 // crawler takes it without importing this package (index → fetch already).
-func EmbedderFromEnv() func(context.Context, string) ([]float32, error) {
-	e := embedFromEnv()
+// Nil when semantic search is off.
+func Embedder() func(context.Context, string) ([]float32, error) {
+	e := newEmbedder()
 	if e == nil {
 		return nil
 	}
 	return e.embed
 }
 
-// EmbedBatchFromEnv exposes the batch endpoint — search rerank embeds the
-// query plus every candidate in one round-trip.
-func EmbedBatchFromEnv() func(context.Context, []string) ([][]float32, error) {
-	e := embedFromEnv()
+// EmbedBatch exposes the batch endpoint — search rerank embeds the
+// query plus every candidate in one round-trip. Nil when semantic search is off.
+func EmbedBatch() func(context.Context, []string) ([][]float32, error) {
+	e := newEmbedder()
 	if e == nil {
 		return nil
 	}
@@ -268,7 +270,7 @@ func (i *Index) checkModel(ctx context.Context) error {
 }
 
 // chunkMode reports the embedding granularity — "chunk" is default;
-// WEBX_INDEX_EMBED=page keeps the old one-vector-per-page behavior.
+// Settings.PageEmbed keeps the old one-vector-per-page behavior.
 func chunkMode() bool {
-	return os.Getenv("WEBX_INDEX_EMBED") != "page"
+	return !current().PageEmbed
 }

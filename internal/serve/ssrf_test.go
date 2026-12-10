@@ -29,8 +29,7 @@ func (r exampleResolver) LookupNetIP(ctx context.Context, network, host string) 
 }
 
 func TestGuardBlocksPrivateIPs(t *testing.T) {
-	t.Setenv("WEBX_BLOCK_PRIVATE", "1")
-	g := NewTargetGuard()
+	g := NewTargetGuard(&netguard.Policy{BlockPrivate: true})
 	for _, u := range []string{
 		"http://169.254.169.254/latest/meta-data",
 		"http://127.0.0.1:6379/",
@@ -49,7 +48,7 @@ func TestGuardBlocksPrivateIPs(t *testing.T) {
 }
 
 func TestGuardSchemeAndPolicy(t *testing.T) {
-	g := NewTargetGuard()
+	g := NewTargetGuard(&netguard.Policy{BlockPrivate: true})
 	if err := g.CheckURL("file:///etc/passwd"); err == nil {
 		t.Error("file:// scheme allowed")
 	}
@@ -75,7 +74,7 @@ func TestGuardSchemeAndPolicy(t *testing.T) {
 }
 
 func TestGuardPublicPasses(t *testing.T) {
-	g := NewTargetGuard()
+	g := NewTargetGuard(&netguard.Policy{BlockPrivate: true})
 	// Literal public IP — no DNS needed, deterministic.
 	if err := g.CheckURL("https://93.184.216.34/"); err != nil {
 		t.Errorf("public IP refused: %v", err)
@@ -83,7 +82,7 @@ func TestGuardPublicPasses(t *testing.T) {
 }
 
 func TestGuardFailsClosedOnDNSError(t *testing.T) {
-	g := NewTargetGuard()
+	g := NewTargetGuard(&netguard.Policy{BlockPrivate: true})
 	if err := g.CheckURL("http://definitely-not-a-real-host.invalid/"); err == nil {
 		t.Error("unresolvable host allowed — DNS failure must fail closed")
 	}
@@ -102,8 +101,7 @@ func TestScrapeGuardBlocksSSRF(t *testing.T) {
 }
 
 func TestScrapeGuardOptOut(t *testing.T) {
-	t.Setenv("WEBX_BLOCK_PRIVATE", "0")
-	s := newServer(t, nil)
+	s := newServerWith(t, nil, Options{Policy: &netguard.Policy{}})
 	req := httptest.NewRequest("POST", "/scrape",
 		strings.NewReader(`{"url":"http://127.0.0.1:1/"}`)) // refused by fetcher, not guard
 	req.Header.Set("Content-Type", "application/json")

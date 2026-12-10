@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -127,9 +128,8 @@ func TestBatchJobRuns(t *testing.T) {
 }
 
 func TestAuthMiddleware(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "sekrit")
 	st := mustStore(t)
-	srv := httptest.NewServer(newServer(t, st).Handler())
+	srv := httptest.NewServer(newServerWith(t, st, Options{APIKey: "sekrit"}).Handler())
 	defer srv.Close()
 
 	get := func(path, auth string) int {
@@ -301,7 +301,7 @@ func TestAnswerExtractive(t *testing.T) {
 func TestAnswerLLMUnavailableHonest(t *testing.T) {
 	// llm:true with an unreachable backend must degrade honestly, not
 	// fabricate — answer stays null, llm_error explains why.
-	t.Setenv("WEBX_LLM_BASE", "http://127.0.0.1:1")
+	testconf.Update(t, fetch.Configure, func(s *fetch.Settings) { s.LLM.Base = "http://127.0.0.1:1" })
 	stubSearch(t, func(_ context.Context, _ search.Request) *search.Response {
 		return &search.Response{Results: []search.Result{
 			{Title: "T", URL: "https://t.example/", Snippet: "s"},
