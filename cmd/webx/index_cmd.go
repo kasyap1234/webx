@@ -45,6 +45,8 @@ var (
 	iGC       bool
 	iOlder    time.Duration
 	iVacuum   bool
+	iStatus   bool
+	iFlush    bool
 )
 
 // dbPath resolves the index file — explicit --db wins, then --collection,
@@ -58,6 +60,13 @@ func dbPath(explicit string) string {
 
 func runIndex(cmd *cobra.Command, args []string) error {
 	dbPath := dbPath(iDB)
+	if iStatus || iFlush {
+		st, err := readIndexStatus(cmd.Context(), dbPath, iFlush)
+		if err != nil {
+			return err
+		}
+		return writeIndexStatus(cmd.OutOrStdout(), st, format == "json")
+	}
 	if iGC {
 		// Retention sweep: drop pages older than --older-than plus their
 		// vectors. Default horizon 90d — explicit because deletion is real.
@@ -84,7 +93,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("index needs a domain (or --gc)")
+		return fmt.Errorf("index needs a domain (or --gc, --status, --flush)")
 	}
 	logf := func(f string, a ...any) { fmt.Fprintf(cmd.ErrOrStderr(), "webx: "+f+"\n", a...) }
 	opts := index.IndexOptions{

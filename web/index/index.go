@@ -237,6 +237,13 @@ func (i *Index) Stats(ctx context.Context) (pages int, err error) {
 	return
 }
 
+// SchemaVersion reports the on-disk PRAGMA user_version (the package's
+// SchemaVersion after a successful Open).
+func (i *Index) SchemaVersion(ctx context.Context) (v int, err error) {
+	err = i.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v)
+	return
+}
+
 // Get returns a stored page by URL — for diffing current content against
 // what the index saw last. Tries trailing-slash and www variants since
 // sites canonicalize inconsistently. Each probe is a seek on the UNIQUE index.
