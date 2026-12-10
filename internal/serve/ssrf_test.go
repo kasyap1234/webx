@@ -1,10 +1,32 @@
 package serve
 
 import (
+	"context"
+	"net"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/kasyap1234/webx/web/netguard"
 )
+
+// The guard fails closed on DNS errors, so handler tests that scrape
+// fictional hosts need them to resolve. RFC 2606 reserves .example: it can
+// never be real, so tests map it to a public address; every other name still
+// hits the real resolver.
+func init() {
+	netguard.DefaultResolver = exampleResolver{real: net.DefaultResolver}
+}
+
+type exampleResolver struct{ real netguard.Resolver }
+
+func (r exampleResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if strings.HasSuffix(host, ".example") {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	return r.real.LookupNetIP(ctx, network, host)
+}
 
 func TestGuardBlocksPrivateIPs(t *testing.T) {
 	t.Setenv("WEBX_BLOCK_PRIVATE", "1")
@@ -16,6 +38,9 @@ func TestGuardBlocksPrivateIPs(t *testing.T) {
 		"http://10.0.0.5/",
 		"http://192.168.1.1/",
 		"http://[::1]/",
+		"http://2130706433/",
+		"http://127.1/",
+		"http://[::ffff:127.0.0.1]/",
 	} {
 		if err := g.CheckURL(u); err == nil {
 			t.Errorf("CheckURL(%s) allowed — want refused", u)
@@ -32,7 +57,7 @@ func TestGuardSchemeAndPolicy(t *testing.T) {
 		t.Error("ftp:// scheme allowed")
 	}
 
-	g2 := &TargetGuard{deny: []string{"evil.com"}}
+	g2 := &TargetGuard{policy: &netguard.Policy{Deny: []string{"evil.com"}}}
 	if err := g2.CheckURL("http://evil.com/"); err == nil {
 		t.Error("deny-listed domain allowed")
 	}
@@ -40,7 +65,7 @@ func TestGuardSchemeAndPolicy(t *testing.T) {
 		t.Error("deny-listed subdomain allowed")
 	}
 
-	g3 := &TargetGuard{allow: []string{"docs.example.com"}, blockPrivate: false}
+	g3 := &TargetGuard{policy: &netguard.Policy{Allow: []string{"docs.example.com"}}}
 	if err := g3.CheckURL("https://other.com/"); err == nil {
 		t.Error("non-allow-listed domain allowed under allow policy")
 	}
@@ -54,6 +79,13 @@ func TestGuardPublicPasses(t *testing.T) {
 	// Literal public IP — no DNS needed, deterministic.
 	if err := g.CheckURL("https://93.184.216.34/"); err != nil {
 		t.Errorf("public IP refused: %v", err)
+	}
+}
+
+func TestGuardFailsClosedOnDNSError(t *testing.T) {
+	g := NewTargetGuard()
+	if err := g.CheckURL("http://definitely-not-a-real-host.invalid/"); err == nil {
+		t.Error("unresolvable host allowed — DNS failure must fail closed")
 	}
 }
 

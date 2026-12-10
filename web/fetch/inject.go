@@ -16,9 +16,19 @@ import (
 // No competitor does this; for a tool whose consumers are LLM agents it is
 // the honest signal that matters most. Returns human-readable warnings.
 func DetectInjection(raw []byte, md string) []string {
+	p, err := parsePage(raw)
+	if err != nil {
+		return injectionWarnings(nil, md)
+	}
+	return injectionWarnings(p, md)
+}
+
+// injectionWarnings is DetectInjection over an already-parsed page (nil
+// when the HTML could not be parsed — the text-only checks still run).
+func injectionWarnings(p *pageDOM, md string) []string {
 	var warns []string
 
-	if n, kinds := hiddenTextBlocks(raw); n > 0 {
+	if n, kinds := hiddenTextBlocks(p); n > 0 {
 		warns = append(warns, fmt.Sprintf("hidden-text: %d blocks concealed via %s", n, strings.Join(kinds, ", ")))
 	}
 	if n := invisibleChars(md); n > 0 {
@@ -27,7 +37,7 @@ func DetectInjection(raw []byte, md string) []string {
 	if phrases := instructionPhrases(md); len(phrases) > 0 {
 		warns = append(warns, fmt.Sprintf("instruction-phrasing: %s", strings.Join(phrases, ", ")))
 	}
-	if n := hiddenComments(raw); n > 0 {
+	if n := hiddenComments(p); n > 0 {
 		warns = append(warns, fmt.Sprintf("html-comments: %d comments containing instruction-like text", n))
 	}
 	return warns
@@ -37,11 +47,11 @@ func DetectInjection(raw []byte, md string) []string {
 // leaving it in the DOM — the classic injection delivery mechanism.
 var hiddenAttrRe = regexp.MustCompile(`(?i)(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0|height\s*:\s*0|width\s*:\s*0|left\s*:\s*-\d{3,}|text-indent\s*:\s*-\d{3,}|clip\s*:\s*rect\(0|position\s*:\s*absolute[^;]*(?:left|top)\s*:\s*-\d{3,})`)
 
-func hiddenTextBlocks(raw []byte) (int, []string) {
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(raw))
-	if err != nil {
+func hiddenTextBlocks(p *pageDOM) (int, []string) {
+	if p == nil {
 		return 0, nil
 	}
+	doc := p.doc
 	kinds := map[string]bool{}
 	n := 0
 	doc.Find("[style]").Each(func(_ int, s *goquery.Selection) {
@@ -103,9 +113,7 @@ func instructionPhrases(md string) []string {
 	var out []string
 	for _, m := range instructionRe.FindAllString(md, 6) {
 		m = strings.TrimSpace(m)
-		if len(m) > 60 {
-			m = m[:60]
-		}
+		m = truncateUTF8(m, 60)
 		if !seen[strings.ToLower(m)] {
 			seen[strings.ToLower(m)] = true
 			out = append(out, `"`+m+`"`)
@@ -114,15 +122,15 @@ func instructionPhrases(md string) []string {
 	return out
 }
 
-var commentRe = regexp.MustCompile(`<!--([\s\S]*?)-->`)
-
 // hiddenComments counts HTML comments whose text looks like agent
 // instructions — a delivery channel invisible to rendered-page readers.
-func hiddenComments(raw []byte) int {
+func hiddenComments(p *pageDOM) int {
+	if p == nil {
+		return 0
+	}
 	n := 0
-	for _, m := range commentRe.FindAllSubmatch(raw, -1) {
-		body := html.UnescapeString(string(m[1]))
-		if instructionRe.MatchString(body) {
+	for _, c := range p.comments() {
+		if instructionRe.MatchString(html.UnescapeString(c)) {
 			n++
 		}
 	}

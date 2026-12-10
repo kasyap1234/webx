@@ -231,9 +231,7 @@ func LLMHealth(ctx context.Context) (ok bool, latency time.Duration, note string
 // Summarize produces a tight 3-5 sentence digest of a page — Firecrawl's
 // "summary" format equivalent. Best-effort: callers ignore the error.
 func Summarize(ctx context.Context, markdown string) (string, error) {
-	if len(markdown) > 12000 {
-		markdown = markdown[:12000]
-	}
+	markdown = truncateUTF8(markdown, 12000)
 	return LLMChat(ctx,
 		"You summarize web pages for AI coding agents. 3-5 sentences max: what the page is, the key facts/APIs, and anything non-obvious. No preamble.",
 		markdown, false)
@@ -260,9 +258,7 @@ func Extract(ctx context.Context, req ExtractRequest) (*ExtractResult, error) {
 	if cap <= 0 {
 		cap = 16000
 	}
-	if len(md) > cap {
-		md = md[:cap]
-	}
+	md = truncateUTF8(md, cap)
 	schemaJSON, _ := json.Marshal(req.Schema)
 	sys := `You are a data extraction engine. Given a web page in markdown, produce ONLY a JSON object matching the user's schema. No prose, no markdown fences, no commentary. If a field is absent on the page use null.`
 	user := fmt.Sprintf("SCHEMA:\n%s\n\nINSTRUCTIONS: %s\n\nPAGE (markdown):\n%s",
@@ -284,11 +280,4 @@ func Extract(ctx context.Context, req ExtractRequest) (*ExtractResult, error) {
 	res.Data = data
 	res.OK = true
 	return res, nil
-}
-
-func truncateStr(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

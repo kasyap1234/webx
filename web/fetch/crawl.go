@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 // CrawlRequest configures an adaptive crawl — a relevance-scored BFS that
@@ -40,6 +42,8 @@ type CrawlRequest struct {
 	// over meaning, not keywords (the topic-crawler the literature never
 	// shipped in a mainstream tool). One embed call per fetched page.
 	Embedder func(context.Context, string) ([]float32, error)
+	// Policy, when set, guards every page fetch and robots lookup.
+	Policy *netguard.Policy
 }
 
 // CrawlPage is one fetched page plus its relevance to the goal.
@@ -114,7 +118,7 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 			conc = v
 		}
 	}
-	seen := map[string]bool{normalizeLink(start.String()): true}
+	seen := map[string]bool{NormalizeURL(start.String()): true}
 	seenHash := map[uint64]bool{}
 	type frontierItem struct {
 		url   string
@@ -134,25 +138,28 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 			t.Stop()
 		}
 	}()
+	var robots *RobotsChecker
+	if req.RespectRobots {
+		robots = robotsFor(req.Policy)
+	}
 	rateFor := func(raw string) *time.Ticker {
-		host := ""
+		host, interval := "", time.Duration(float64(time.Second)/req.RatePerSec)
 		if u, err := url.Parse(raw); err == nil {
 			host = strings.ToLower(u.Host)
+			if robots != nil { // a host's Crawl-delay can only slow us down
+				interval = max(interval, robots.CrawlDelay(ctx, u))
+			}
 		}
 		rateMu.Lock()
 		defer rateMu.Unlock()
 		if t := hostRates[host]; t != nil {
 			return t
 		}
-		t := time.NewTicker(time.Duration(float64(time.Second) / req.RatePerSec))
+		t := time.NewTicker(interval)
 		hostRates[host] = t
 		return t
 	}
 
-	var robots *RobotsChecker
-	if req.RespectRobots {
-		robots = NewRobotsChecker()
-	}
 	var include, exclude []*regexp.Regexp
 	for _, p := range req.IncludePaths {
 		if re, err := regexp.Compile(p); err == nil {
@@ -236,7 +243,9 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 				case <-ctx.Done():
 					return
 				}
-				doc, err := Fetch(ctx, FetchRequest{URL: it.url, Timeout: req.Timeout})
+				doc, err := Fetch(ctx, FetchRequest{
+					URL: it.url, Timeout: req.Timeout, Policy: req.Policy, WantAnchors: true,
+				})
 				if err != nil {
 					mu.Lock()
 					res.Fetched++
@@ -250,10 +259,7 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 				// pure computation, the network call must not serialize.
 				rel := crawlRelevance(doc, terms)
 				if topicVec != nil {
-					text := doc.Title + "\n" + doc.Markdown
-					if len(text) > 4000 {
-						text = text[:4000]
-					}
+					text := truncateUTF8(doc.Title+"\n"+doc.Markdown, 4000)
 					if pv, perr := req.Embedder(ctx, text); perr == nil {
 						emb := cosineF32(topicVec, pv)
 						rel = 0.55*emb + 0.45*rel
@@ -271,9 +277,10 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 					Relevant:  rel >= req.Threshold,
 					Excerpt:   excerptOf(doc.Markdown, 300),
 					Markdown:  doc.Markdown,
-					Links:     extractLinks(doc.Markdown, doc.FinalURL),
+					Links:     discoveredLinks(doc),
 				}
 				mu.Lock()
+				seen[NormalizeURL(doc.FinalURL)] = true // a redirect's target is as visited as the request
 				res.Fetched++
 				if seenHash[h.Sum64()] {
 					res.Deduped++
@@ -295,7 +302,7 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 				// against the shared seen map under the lock.
 				if it.depth < req.Depth {
 					for _, l := range page.Links {
-						n := normalizeLink(l)
+						n := NormalizeURL(l)
 						if n == "" || seen[n] {
 							continue
 						}
@@ -306,8 +313,8 @@ func Crawl(ctx context.Context, req CrawlRequest, logf func(string, ...any)) (*C
 						if req.SameHost && !sameHost(lu, start) {
 							continue
 						}
-						if !pathOK(lu) {
-							continue
+						if !pathOK(lu) || !isPagePath(lu.Path) {
+							continue // excluded, or an image/script/archive rather than a page
 						}
 						seen[n] = true
 						newLinks = append(newLinks, frontierItem{l, it.depth + 1, linkRelevance(l, terms)})
@@ -406,18 +413,15 @@ func sameHost(u *url.URL, base *url.URL) bool {
 	return h == b
 }
 
-func normalizeLink(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return ""
+// discoveredLinks is the crawl frontier source for a fetched page: the raw
+// DOM's <a href> targets (which keep nav links readability drops and never
+// include image URLs), falling back to markdown links for pages that have
+// no DOM (edge markdown, plain text).
+func discoveredLinks(doc *Document) []string {
+	if len(doc.Anchors) > 0 {
+		return doc.Anchors
 	}
-	u.Fragment = ""
-	u.RawFragment = ""
-	u.Host = strings.TrimPrefix(strings.ToLower(u.Host), "www.")
-	if u.Path != "/" {
-		u.Path = strings.TrimSuffix(u.Path, "/")
-	}
-	return u.String()
+	return extractLinks(doc.Markdown, doc.FinalURL)
 }
 
 // extractLinks pulls absolute http(s) links out of fetched markdown — the
@@ -433,11 +437,7 @@ func extractLinks(markdown, finalURL string) []string {
 	return out
 }
 
-// excerptOf returns the first n chars around the first goal-ish block.
+// excerptOf returns the first n bytes (rune-safe) of the page text.
 func excerptOf(md string, n int) string {
-	md = strings.TrimSpace(md)
-	if len(md) <= n {
-		return md
-	}
-	return md[:n] + "…"
+	return truncateStr(strings.TrimSpace(md), n)
 }

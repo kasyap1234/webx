@@ -17,6 +17,11 @@ func ExtractLD(html []byte) []json.RawMessage {
 	if err != nil {
 		return nil
 	}
+	return ldFromDoc(doc)
+}
+
+// ldFromDoc is ExtractLD over an already-parsed document.
+func ldFromDoc(doc *goquery.Document) []json.RawMessage {
 	var out []json.RawMessage
 	doc.Find(`script[type="application/ld+json"]`).Each(func(_ int, s *goquery.Selection) {
 		raw := bytes.TrimSpace([]byte(s.Text()))
