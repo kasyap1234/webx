@@ -37,7 +37,8 @@ That single command gives you: `webxd` (Postgres-backed, 4 workers) + SearXNG + 
 
 ## Production checklist
 
-- [ ] `WEBX_API_KEY` set — otherwise the API is open
+- [ ] `WEBX_API_KEY` set — otherwise the API is open (full checklist: [Security](/guides/security/))
+- [ ] `WEBX_TRUSTED_PROXIES` set when behind Caddy or a load balancer
 - [ ] `WEBX_BLOCK_PRIVATE` left ON (SSRF guard) unless it's an intranet deploy
 - [ ] `WEBX_RATE_RPM` tuned for your tenant mix (default 240/min per IP)
 - [ ] `WEBX_JOB_TTL` for retention (default 168h)
@@ -46,4 +47,4 @@ That single command gives you: `webxd` (Postgres-backed, 4 workers) + SearXNG + 
 
 ## Health endpoints
 
-`GET /health` · `GET /ready` · `GET /metrics` · `GET /version` — wire `/ready` to your orchestrator's readiness probe and `/metrics` to Prometheus.
+`GET /health` · `GET /ready` · `GET /version` are open for probes; `GET /metrics` needs an admin key unless `WEBX_METRICS_PUBLIC=1`. Wire `/ready` to your orchestrator and give Prometheus an admin key.

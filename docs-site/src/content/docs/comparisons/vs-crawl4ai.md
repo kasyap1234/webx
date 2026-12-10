@@ -44,7 +44,7 @@ to manage.
   cron schedules, idempotency keys — the API surface a team needs, built in.
 - **Search + corpus.** Metasearch and the local index mean webx answers
   "find → read → store → query" end-to-end; crawl4ai covers the middle.
-- **Agent harness fit.** `webx mcp` (17 tools) and `webx skill` target
+- **Agent harness fit.** `webx mcp` (7 default tools) and `webx skill` target
   Claude-Code-style harnesses directly; `--fit` and `est_tokens` manage
   context budgets.
 - **Footprint.** Go static binary + SQLite vs Python + Playwright + Chromium

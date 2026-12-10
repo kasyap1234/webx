@@ -17,6 +17,8 @@ webx scrape https://go.dev --fit "http server" --max-tokens 2000
 
 | Flag | Effect |
 |---|---|
+| `--query <q>` | Return only the verbatim passages relevant to `q` (highlights) with heading paths and `tokens_saved`; `--max-tokens` budgets them; `--full` also returns the whole page. See [read formats](/guides/read-formats/) |
+| `--question <q>` | Cited answer grounded in the page (needs `WEBX_LLM_*`; otherwise passages and `answer: null`) |
 | `--fit <query>` | BM25-filtered markdown — keeps only query-relevant blocks |
 | `--max-tokens N` | Hard output budget |
 | `--chunks` | Heading-path segments with `est_tokens` — RAG-ready |
