@@ -17,13 +17,25 @@ type Postgres struct {
 	lastRateSweep atomic.Int64 // unix window of last rate_windows cleanup
 }
 
-// OpenPostgres connects to dsn (postgres://...) and ensures the schema.
+// OpenPostgres connects to dsn (postgres://...) and migrates the schema.
 func OpenPostgres(dsn string) (*Postgres, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, err
 	}
-	for _, ddl := range []string{
+	if err := migrate(context.Background(), db, pgMigrationLock, pgMigrations); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Postgres{db: db}, nil
+}
+
+func (p *Postgres) Close() error { return p.db.Close() }
+
+// pgMigrations is the ordered schema history. Never edit a shipped step —
+// append a new one.
+var pgMigrations = []migration{
+	{1, steps(append([]string{
 		`CREATE TABLE IF NOT EXISTS jobs(
 			id TEXT PRIMARY KEY,
 			kind TEXT NOT NULL,
@@ -49,19 +61,32 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 			window_start BIGINT NOT NULL,
 			count BIGINT NOT NULL DEFAULT 0,
 			PRIMARY KEY(scope, window_start))`,
-	} {
-		if _, err := db.Exec(ddl); err != nil {
-			return nil, err
-		}
-	}
-	p := &Postgres{db: db}
-	if err := p.initBilling(); err != nil {
-		return nil, err
-	}
-	return p, nil
+	}, pgBillingDDL...)...)},
+	{2, steps(
+		`ALTER TABLE jobs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE jobs ADD COLUMN lease_until TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0)`,
+		`ALTER TABLE jobs ADD COLUMN idem_key TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX jobs_owner ON jobs(owner_id, created_at)`,
+		`CREATE UNIQUE INDEX jobs_idem ON jobs(owner_id, kind, idem_key) WHERE idem_key != ''`,
+		`ALTER TABLE schedules ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE job_pages ADD COLUMN id BIGSERIAL`,
+		`DROP INDEX IF EXISTS job_pages_job`,
+		`CREATE INDEX job_pages_job ON job_pages(job_id, id)`,
+	)},
 }
 
-func (p *Postgres) Close() error { return p.db.Close() }
+const pgJobCols = `id,owner_id,kind,status,created_at,updated_at,total,done,params,error,result`
+
+func scanPGJob(r rowScanner) (*Job, error) {
+	var j Job
+	var status string
+	if err := r.Scan(&j.ID, &j.OwnerID, &j.Kind, &status, &j.CreatedAt, &j.UpdatedAt,
+		&j.Total, &j.Done, &j.Params, &j.Error, &j.Result); err != nil {
+		return nil, err
+	}
+	j.Status = Status(status)
+	return &j, nil
+}
 
 func (p *Postgres) CreateJob(ctx context.Context, j *Job) error {
 	now := time.Now()
@@ -70,65 +95,96 @@ func (p *Postgres) CreateJob(ctx context.Context, j *Job) error {
 		j.Params = json.RawMessage(`{}`)
 	}
 	_, err := p.db.ExecContext(ctx,
-		`INSERT INTO jobs(id,kind,status,created_at,updated_at,total,done,params)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		j.ID, j.Kind, string(j.Status), now, now, j.Total, j.Done, j.Params)
+		`INSERT INTO jobs(id,owner_id,kind,status,created_at,updated_at,total,done,params,idem_key)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		j.ID, j.OwnerID, j.Kind, string(j.Status), now, now, j.Total, j.Done, j.Params, j.IdemKey)
 	return err
 }
 
 func (p *Postgres) GetJob(ctx context.Context, id string) (*Job, error) {
-	var j Job
-	var status string
-	err := p.db.QueryRowContext(ctx,
-		`SELECT id,kind,status,created_at,updated_at,total,done,params,error,result
-		 FROM jobs WHERE id = $1`, id).
-		Scan(&j.ID, &j.Kind, &status, &j.CreatedAt, &j.UpdatedAt, &j.Total, &j.Done, &j.Params, &j.Error, &j.Result)
-	if err != nil {
-		return nil, err
-	}
-	j.Status = Status(status)
-	return &j, nil
+	return p.GetJobFor(ctx, AnyOwner, id)
 }
 
-func (p *Postgres) UpdateJob(ctx context.Context, id string, mutate func(*Job)) error {
-	j, err := p.GetJob(ctx, id)
-	if err != nil {
-		return err
+func (p *Postgres) GetJobFor(ctx context.Context, owner, id string) (*Job, error) {
+	return scanPGJob(p.db.QueryRowContext(ctx,
+		`SELECT `+pgJobCols+` FROM jobs WHERE id=$1 AND ($2::text='*' OR owner_id=$2)`, id, owner))
+}
+
+func (p *Postgres) JobByIdem(ctx context.Context, owner, kind, key string) (*Job, error) {
+	j, err := scanPGJob(p.db.QueryRowContext(ctx,
+		`SELECT `+pgJobCols+` FROM jobs WHERE owner_id=$1 AND kind=$2 AND idem_key=$3`, owner, kind, key))
+	if err == sql.ErrNoRows {
+		return nil, nil
 	}
-	mutate(j)
-	j.UpdatedAt = time.Now()
-	_, err = p.db.ExecContext(ctx,
-		`UPDATE jobs SET status=$1, updated_at=$2, total=$3, done=$4, params=$5, error=$6, result=$7 WHERE id=$8`,
-		string(j.Status), j.UpdatedAt, j.Total, j.Done, j.Params, j.Error, j.Result, id)
-	return err
+	return j, err
 }
 
 func (p *Postgres) ListJobs(ctx context.Context, limit int) ([]*Job, error) {
+	return p.ListJobsFor(ctx, AnyOwner, limit)
+}
+
+func (p *Postgres) ListJobsFor(ctx context.Context, owner string, limit int) ([]*Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id,kind,status,created_at,updated_at,total,done,params,error,result
-		 FROM jobs ORDER BY created_at DESC LIMIT $1`, limit)
+		`SELECT `+pgJobCols+` FROM jobs WHERE ($1::text='*' OR owner_id=$1)
+		 ORDER BY created_at DESC, id DESC LIMIT $2`, owner, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*Job
 	for rows.Next() {
-		var j Job
-		var status string
-		if err := rows.Scan(&j.ID, &j.Kind, &status, &j.CreatedAt, &j.UpdatedAt, &j.Total, &j.Done, &j.Params, &j.Error, &j.Result); err != nil {
+		j, err := scanPGJob(rows)
+		if err != nil {
 			return nil, err
 		}
-		j.Status = Status(status)
-		out = append(out, &j)
+		out = append(out, j)
 	}
 	return out, rows.Err()
 }
 
-// ClaimJob is the real SKIP LOCKED claim — many workers can poll safely.
-func (p *Postgres) ClaimJob(ctx context.Context) (*Job, error) {
+func (p *Postgres) UpdateJob(ctx context.Context, id string, mutate func(*Job)) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	j, err := scanPGJob(tx.QueryRowContext(ctx,
+		`SELECT `+pgJobCols+` FROM jobs WHERE id=$1 FOR UPDATE`, id))
+	if err != nil {
+		return err
+	}
+	mutate(j)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE jobs SET status=$1, updated_at=now(), total=$2, done=$3, params=$4, error=$5, result=$6 WHERE id=$7`,
+		string(j.Status), j.Total, j.Done, j.Params, j.Error, j.Result, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) Transition(ctx context.Context, id string, to Status, errMsg string) (bool, error) {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE jobs SET status=$2, error=$3, lease_until=to_timestamp(0), updated_at=now()
+		 WHERE id=$1 AND status IN ('queued','running')`, id, string(to), errMsg)
+	return affected(res, err)
+}
+
+func (p *Postgres) SetTotal(ctx context.Context, id string, total int) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE jobs SET total=$2, updated_at=now() WHERE id=$1`, id, total)
+	return err
+}
+
+func (p *Postgres) SetResult(ctx context.Context, id, result string) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE jobs SET result=$2, updated_at=now() WHERE id=$1`, id, result)
+	return err
+}
+
+// ClaimJob is the real SKIP LOCKED claim — many workers can poll safely. It
+// also reclaims running jobs whose lease expired (worker crashed).
+func (p *Postgres) ClaimJob(ctx context.Context, lease time.Duration) (*Job, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -136,22 +192,48 @@ func (p *Postgres) ClaimJob(ctx context.Context) (*Job, error) {
 	defer tx.Rollback()
 	var id string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM jobs WHERE status='queued' ORDER BY created_at
-		 LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id)
+		`SELECT id FROM jobs
+		 WHERE status='queued' OR (status='running' AND lease_until < now())
+		 ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, ErrNoJob
 	}
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE jobs SET status='running', updated_at=now() WHERE id=$1`, id); err != nil {
+	j, err := scanPGJob(tx.QueryRowContext(ctx,
+		`UPDATE jobs SET status='running', updated_at=now(),
+		 lease_until = now() + make_interval(secs => $2)
+		 WHERE id=$1 RETURNING `+pgJobCols, id, lease.Seconds()))
+	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	return j, tx.Commit()
+}
+
+func (p *Postgres) Heartbeat(ctx context.Context, id string, lease time.Duration) (bool, error) {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE jobs SET lease_until = now() + make_interval(secs => $2), updated_at=now()
+		 WHERE id=$1 AND status='running'`, id, lease.Seconds())
+	return affected(res, err)
+}
+
+func (p *Postgres) Requeue(ctx context.Context, id string) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return p.GetJob(ctx, id)
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE jobs SET status='queued', done=0, lease_until=to_timestamp(0), updated_at=now()
+		 WHERE id=$1 AND status='running'`, id)
+	if ok, err := affected(res, err); err != nil || !ok {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM job_pages WHERE job_id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (p *Postgres) PutPage(ctx context.Context, jobID string, pg JobPage) error {
@@ -177,12 +259,20 @@ func (p *Postgres) PutPage(ctx context.Context, jobID string, pg JobPage) error 
 }
 
 func (p *Postgres) Pages(ctx context.Context, jobID string, limit, offset int) ([]JobPage, error) {
+	return p.queryPages(ctx, jobID, 0, limit, offset)
+}
+
+func (p *Postgres) PagesAfter(ctx context.Context, jobID string, after int64, limit int) ([]JobPage, error) {
+	return p.queryPages(ctx, jobID, after, limit, 0)
+}
+
+func (p *Postgres) queryPages(ctx context.Context, jobID string, after int64, limit, offset int) ([]JobPage, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT url,title,body,meta,created_at FROM job_pages WHERE job_id=$1 ORDER BY created_at LIMIT $2 OFFSET $3`,
-		jobID, limit, offset)
+		`SELECT id,url,title,body,meta,created_at FROM job_pages
+		 WHERE job_id=$1 AND id>$2 ORDER BY id LIMIT $3 OFFSET $4`, jobID, after, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +280,7 @@ func (p *Postgres) Pages(ctx context.Context, jobID string, limit, offset int) (
 	var out []JobPage
 	for rows.Next() {
 		var pg JobPage
-		if err := rows.Scan(&pg.URL, &pg.Title, &pg.Body, &pg.Meta, &pg.CreatedAt); err != nil {
+		if err := rows.Scan(&pg.ID, &pg.URL, &pg.Title, &pg.Body, &pg.Meta, &pg.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, pg)
