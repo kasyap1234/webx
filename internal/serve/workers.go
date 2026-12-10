@@ -197,8 +197,18 @@ func (r *jobRun) complete(webhook, secret string) {
 	}
 	fresh, done := r.finalContext()
 	defer done()
-	if _, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Completed, ""); err != nil {
+	ok, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Completed, "")
+	if err != nil {
 		slog.Error("webx worker: finish failed", "job", r.job.ID, "err", err)
+		return
+	}
+	if !ok {
+		// Finish refuses a cancelled job (still notify) or a lost lease
+		// (another worker owns the job and will notify).
+		j, err := r.s.store.GetJob(fresh, r.job.ID)
+		if err != nil || j.Status != store.Cancelled {
+			return
+		}
 	}
 	if webhook != "" {
 		r.s.hooks.Fire(webhook, r.job.ID, secret)
