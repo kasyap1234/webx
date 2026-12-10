@@ -70,6 +70,11 @@ type sessionStore struct {
 	shutdown bool
 }
 
+var errSessionClosed = errors.New("render: page session closed while it was being created")
+
+// discardPage closes a tab nobody owns; a var so tests can observe it.
+var discardPage = closePage
+
 var errTooManySessions = errors.New("render: too many live page sessions, all busy")
 
 func newSessionStore(max int, ttl time.Duration) *sessionStore {
@@ -110,7 +115,15 @@ func (st *sessionStore) open(ctx context.Context, key sessionKey, l *lease,
 				<-s.busy // wake waiters; they see dead and retry
 				return nil, false, perr
 			}
+			st.mu.Lock()
+			if s.dead { // closed (ClosePageSession, shutdown, eviction) mid-creation
+				st.mu.Unlock()
+				discardPage(page)
+				<-s.busy
+				return nil, false, errSessionClosed
+			}
 			s.page, s.lease = page, l.Retain()
+			st.mu.Unlock()
 			return s, true, nil
 		}
 		st.mu.Unlock()
