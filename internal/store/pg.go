@@ -73,15 +73,16 @@ var pgMigrations = []migration{
 		`DROP INDEX IF EXISTS job_pages_job`,
 		`CREATE INDEX job_pages_job ON job_pages(job_id, id)`,
 	)},
+	{3, steps(`ALTER TABLE jobs ADD COLUMN lease_token BIGINT NOT NULL DEFAULT 0`)},
 }
 
-const pgJobCols = `id,owner_id,kind,status,created_at,updated_at,total,done,params,error,result`
+const pgJobCols = `id,owner_id,kind,status,created_at,updated_at,total,done,params,error,result,lease_token`
 
 func scanPGJob(r rowScanner) (*Job, error) {
 	var j Job
 	var status string
 	if err := r.Scan(&j.ID, &j.OwnerID, &j.Kind, &status, &j.CreatedAt, &j.UpdatedAt,
-		&j.Total, &j.Done, &j.Params, &j.Error, &j.Result); err != nil {
+		&j.Total, &j.Done, &j.Params, &j.Error, &j.Result, &j.Token); err != nil {
 		return nil, err
 	}
 	j.Status = Status(status)
@@ -172,14 +173,21 @@ func (p *Postgres) Transition(ctx context.Context, id string, to Status, errMsg 
 	return affected(res, err)
 }
 
-func (p *Postgres) SetTotal(ctx context.Context, id string, total int) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE jobs SET total=$2, updated_at=now() WHERE id=$1`, id, total)
-	return err
+func (p *Postgres) SetTotal(ctx context.Context, id string, token int64, total int) error {
+	return fenced(p.db.ExecContext(ctx,
+		`UPDATE jobs SET total=$3, updated_at=now() WHERE id=$1 AND lease_token=$2`, id, token, total))
 }
 
-func (p *Postgres) SetResult(ctx context.Context, id, result string) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE jobs SET result=$2, updated_at=now() WHERE id=$1`, id, result)
-	return err
+func (p *Postgres) SetResult(ctx context.Context, id string, token int64, result string) error {
+	return fenced(p.db.ExecContext(ctx,
+		`UPDATE jobs SET result=$3, updated_at=now() WHERE id=$1 AND lease_token=$2`, id, token, result))
+}
+
+func (p *Postgres) Finish(ctx context.Context, id string, token int64, to Status, errMsg string) (bool, error) {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE jobs SET status=$3, error=$4, lease_until=to_timestamp(0), updated_at=now()
+		 WHERE id=$1 AND lease_token=$2 AND status IN ('queued','running')`, id, token, string(to), errMsg)
+	return affected(res, err)
 }
 
 // ClaimJob is the real SKIP LOCKED claim — many workers can poll safely. It
@@ -202,7 +210,7 @@ func (p *Postgres) ClaimJob(ctx context.Context, lease time.Duration) (*Job, err
 		return nil, err
 	}
 	j, err := scanPGJob(tx.QueryRowContext(ctx,
-		`UPDATE jobs SET status='running', updated_at=now(),
+		`UPDATE jobs SET status='running', updated_at=now(), lease_token=lease_token+1,
 		 lease_until = now() + make_interval(secs => $2)
 		 WHERE id=$1 RETURNING `+pgJobCols, id, lease.Seconds()))
 	if err != nil {
@@ -211,14 +219,14 @@ func (p *Postgres) ClaimJob(ctx context.Context, lease time.Duration) (*Job, err
 	return j, tx.Commit()
 }
 
-func (p *Postgres) Heartbeat(ctx context.Context, id string, lease time.Duration) (bool, error) {
+func (p *Postgres) Heartbeat(ctx context.Context, id string, token int64, lease time.Duration) (bool, error) {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE jobs SET lease_until = now() + make_interval(secs => $2), updated_at=now()
-		 WHERE id=$1 AND status='running'`, id, lease.Seconds())
+		`UPDATE jobs SET lease_until = now() + make_interval(secs => $3), updated_at=now()
+		 WHERE id=$1 AND lease_token=$2 AND status='running'`, id, token, lease.Seconds())
 	return affected(res, err)
 }
 
-func (p *Postgres) Requeue(ctx context.Context, id string) error {
+func (p *Postgres) Requeue(ctx context.Context, id string, token int64) error {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -226,8 +234,8 @@ func (p *Postgres) Requeue(ctx context.Context, id string) error {
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE jobs SET status='queued', done=0, lease_until=to_timestamp(0), updated_at=now()
-		 WHERE id=$1 AND status='running'`, id)
-	if ok, err := affected(res, err); err != nil || !ok {
+		 WHERE id=$1 AND lease_token=$2 AND status='running'`, id, token)
+	if err := fenced(res, err); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM job_pages WHERE job_id=$1`, id); err != nil {
@@ -236,7 +244,7 @@ func (p *Postgres) Requeue(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (p *Postgres) PutPage(ctx context.Context, jobID string, pg JobPage) error {
+func (p *Postgres) PutPage(ctx context.Context, jobID string, token int64, pg JobPage) error {
 	meta := pg.Meta
 	if meta == nil {
 		meta = json.RawMessage(`{}`)
@@ -246,13 +254,13 @@ func (p *Postgres) PutPage(ctx context.Context, jobID string, pg JobPage) error 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO job_pages(job_id,url,title,body,meta) VALUES ($1,$2,$3,$4,$5)`,
-		jobID, pg.URL, pg.Title, pg.Body, meta); err != nil {
+	if err := fenced(tx.ExecContext(ctx,
+		`UPDATE jobs SET done = done + 1, updated_at=now() WHERE id=$1 AND lease_token=$2`, jobID, token)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE jobs SET done = done + 1, updated_at=now() WHERE id=$1`, jobID); err != nil {
+		`INSERT INTO job_pages(job_id,url,title,body,meta) VALUES ($1,$2,$3,$4,$5)`,
+		jobID, pg.URL, pg.Title, pg.Body, meta); err != nil {
 		return err
 	}
 	return tx.Commit()

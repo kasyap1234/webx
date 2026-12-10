@@ -90,7 +90,7 @@ func TestGuardFailsClosedOnDNSError(t *testing.T) {
 }
 
 func TestScrapeGuardBlocksSSRF(t *testing.T) {
-	s := New(nil)
+	s := newServer(t, nil)
 	req := httptest.NewRequest("POST", "/scrape",
 		strings.NewReader(`{"url":"http://169.254.169.254/"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -103,7 +103,7 @@ func TestScrapeGuardBlocksSSRF(t *testing.T) {
 
 func TestScrapeGuardOptOut(t *testing.T) {
 	t.Setenv("WEBX_BLOCK_PRIVATE", "0")
-	s := New(nil)
+	s := newServer(t, nil)
 	req := httptest.NewRequest("POST", "/scrape",
 		strings.NewReader(`{"url":"http://127.0.0.1:1/"}`)) // refused by fetcher, not guard
 	req.Header.Set("Content-Type", "application/json")

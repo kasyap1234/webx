@@ -148,8 +148,9 @@ func (s *Server) research(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": "/crawl/" + job.ID})
 		return
 	}
-	rep, err := research.Run(r.Context(), p.Query,
-		research.Options{MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema}, nil)
+	rep, err := research.RunWith(r.Context(), p.Query,
+		research.Options{MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema},
+		research.Deps{Fetch: s.fetch}, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -258,7 +259,7 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
 			return
 		}
-		doc, ferr := fetchFn(r.Context(), (&scrapeReq{URL: p.URL}).fetchRequest(ownerID(r)))
+		doc, ferr := s.fetch(r.Context(), (&scrapeReq{URL: p.URL}).fetchRequest(ownerID(r)))
 		if ferr != nil {
 			writeErr(w, http.StatusBadGateway, "fetch source page: "+ferr.Error())
 			return

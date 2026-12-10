@@ -31,7 +31,7 @@ func newTenantEnv(t *testing.T) *tenantEnv {
 	t.Helper()
 	t.Setenv("WEBX_API_KEY", "master")
 	st := mustStore(t)
-	srv := New(st)
+	srv := newServer(t, st)
 	return &tenantEnv{srv: srv, h: srv.Handler(), st: st}
 }
 
@@ -155,7 +155,7 @@ func TestRunnerRefusesMetadataEvenIfJobWasStoredDirectly(t *testing.T) {
 		return &fetch.Document{URL: r.URL, FinalURL: r.URL, Markdown: "secret"}, nil
 	})
 	st := mustStore(t)
-	s := New(st)
+	s := newServer(t, st)
 	ctx := context.Background()
 	// A job that bypassed the HTTP edge entirely — e.g. a schedule created
 	// before the policy existed.
@@ -240,7 +240,7 @@ func TestFireDueIsExactlyOnceAcrossReplicas(t *testing.T) {
 		ID: "s1", Cron: "* * * * *", Action: "crawl", Enabled: true, NextRun: due,
 		Params: json.RawMessage(`{"url":"` + publicSeed + `","limit":3}`),
 	})
-	replicas := []*Server{New(st), New(st), New(st), New(st)}
+	replicas := []*Server{newServer(t, st), newServer(t, st), newServer(t, st), newServer(t, st)}
 	var wg sync.WaitGroup
 	for _, r := range replicas {
 		wg.Add(1)
@@ -254,7 +254,7 @@ func TestFireDueIsExactlyOnceAcrossReplicas(t *testing.T) {
 
 func TestFireDueRefusesBadTargetAndDisablesNeverFiringCron(t *testing.T) {
 	st := mustStore(t)
-	s := New(st)
+	s := newServer(t, st)
 	ctx := context.Background()
 	due := time.Unix(time.Now().Add(-time.Minute).Unix(), 0)
 	st.CreateSchedule(ctx, &store.Schedule{
@@ -283,7 +283,7 @@ func (brokenKeys) ListKeys(context.Context) ([]*store.APIKey, error) {
 
 func TestAuthFailsClosedOnStoreError(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "")
-	h := New(brokenKeys{mustStore(t)}).Handler()
+	h := newServer(t, brokenKeys{mustStore(t)}).Handler()
 	code, _ := doJSON(t, h, "POST", "/scrape", `{"url":"`+publicSeed+`"}`, "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("store error served unauthenticated: %d", code)
@@ -292,7 +292,7 @@ func TestAuthFailsClosedOnStoreError(t *testing.T) {
 
 func TestOpenServerStaysOpen(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "")
-	h := New(mustStore(t)).Handler()
+	h := newServer(t, mustStore(t)).Handler()
 	if code, _ := doJSON(t, h, "GET", "/license", "", ""); code == http.StatusUnauthorized {
 		t.Fatal("server with no credentials configured demanded auth")
 	}
@@ -344,7 +344,7 @@ func TestMetricsAuthAndRouteLabels(t *testing.T) {
 func TestMetricsPublicOptIn(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "master")
 	t.Setenv("WEBX_METRICS_PUBLIC", "1")
-	h := New(mustStore(t)).Handler()
+	h := newServer(t, mustStore(t)).Handler()
 	if code, _ := doJSON(t, h, "GET", "/metrics", "", ""); code != 200 {
 		t.Fatalf("public metrics = %d", code)
 	}
@@ -439,11 +439,11 @@ func TestSessionNamesValidatedAndNamespaced(t *testing.T) {
 
 func TestKeysetPaginationOverHTTP(t *testing.T) {
 	st := mustStore(t)
-	h := New(st).Handler()
+	h := newServer(t, st).Handler()
 	ctx := context.Background()
 	st.CreateJob(ctx, &store.Job{ID: "j", Kind: "crawl"})
 	for _, u := range []string{"a", "b", "c", "d", "e"} {
-		st.PutPage(ctx, "j", store.JobPage{URL: u})
+		st.PutPage(ctx, "j", 0, store.JobPage{URL: u})
 	}
 	var seen []string
 	path := "/crawl/j?limit=2"
@@ -470,7 +470,7 @@ func TestKeysetPaginationOverHTTP(t *testing.T) {
 
 func TestStoreBackedHandlersReturn503WithoutStore(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "")
-	mux := New(nil).Mux
+	mux := newServer(t, nil).Mux
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/jobs"}, {"GET", "/crawl/x"}, {"GET", "/crawl/x/events"}, {"GET", "/crawl/x/errors"},
 		{"POST", "/crawl/x/retry"}, {"POST", "/crawl/x/cancel"}, {"GET", "/v2/crawl/x"}, {"GET", "/v2/agent/x"},
@@ -494,7 +494,7 @@ func TestWorkerRequeuesInFlightJobOnShutdown(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	st := mustStore(t)
-	s := New(st)
+	s := newServer(t, st)
 	ctx, stop := context.WithCancel(context.Background())
 	st.CreateJob(ctx, &store.Job{ID: "j", Kind: "batch", Params: json.RawMessage(`{"urls":["` + publicSeed + `"]}`)})
 	s.RunWorkers(ctx, 1)
@@ -524,7 +524,7 @@ func TestMeteringPerPageInsideRunner(t *testing.T) {
 		return &fetch.Document{URL: r.URL, FinalURL: r.URL, Markdown: "ok"}, nil
 	})
 	st := mustStore(t)
-	s := New(st)
+	s := newServer(t, st)
 	ctx := context.Background()
 	st.CreateJob(ctx, &store.Job{ID: "j", OwnerID: "keyA", Kind: "batch", Params: json.RawMessage(
 		`{"urls":["http://8.8.8.8/a","http://8.8.8.8/b","http://8.8.8.8/c"]}`)})
@@ -601,7 +601,7 @@ func TestWebhookSignedWithTimestampAndNeverFollowsRedirects(t *testing.T) {
 	defer recv.Close()
 
 	st := mustStore(t)
-	s := New(st)
+	s := newServer(t, st)
 	st.CreateJob(context.Background(), &store.Job{ID: "j", Kind: "crawl"})
 	s.hooks.Fire(recv.URL+"/ok", "j", "s3cret")
 	s.hooks.Fire(recv.URL+"/redirect", "j", "s3cret")
@@ -628,7 +628,7 @@ func TestRedactParamsHidesSecrets(t *testing.T) {
 
 func TestChangeTrackReadsAndWritesSameKey(t *testing.T) {
 	t.Setenv("WEBX_INDEX_DB", t.TempDir()+"/idx.db")
-	s := New(nil)
+	s := newServer(t, nil)
 	doc := &fetch.Document{URL: "http://a/x", FinalURL: "https://a/x/", Title: "t", Markdown: "one"}
 	if got := s.changeTrack(context.Background(), s.indexes.For(""), doc)["change_status"]; got != "new" {
 		t.Fatalf("first run = %v", got)

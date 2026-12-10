@@ -19,14 +19,16 @@ import (
 	"github.com/kasyap1234/webx/internal/store"
 	"github.com/kasyap1234/webx/web/fetch"
 	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/render"
 	"github.com/kasyap1234/webx/web/search"
 )
 
-// searchFn and fetchFn are the outbound web entries — vars so tests can
-// stub providers/origins without network.
+// searchFn, fetchFn and crawlFn are the outbound web entries — vars so tests
+// can stub providers/origins without network.
 var (
 	searchFn = search.Search
 	fetchFn  = fetch.Fetch
+	crawlFn  = fetch.Crawl
 )
 
 // shutdownGrace bounds how long Run waits for in-flight requests, jobs,
@@ -142,8 +144,8 @@ func (s *Server) routes() {
 // Run serves addr with the full production lifecycle: job workers and the
 // scheduler start, and when ctx is cancelled the server stops accepting,
 // drains in-flight requests, hands running jobs back to the queue, and
-// flushes webhooks and queued usage/audit writes before returning. Close
-// the store only after Run returns.
+// flushes webhooks and queued usage/audit writes, and closes the browser
+// pool before returning. Close the store only after Run returns.
 func (s *Server) Run(ctx context.Context, addr string, workers int) error {
 	s.RunWorkers(ctx, workers)
 	if s.store != nil {
@@ -165,7 +167,10 @@ func (s *Server) Run(ctx context.Context, addr string, workers int) error {
 	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	httpErr := srv.Shutdown(grace)
-	return errors.Join(ignoreClosed(serveErr), httpErr, s.Shutdown(grace))
+	// Order matters: workers drain first (they may be mid-render), then the
+	// browser pool closes, and only then is the ledger/index flushed.
+	shutErr := s.Shutdown(grace)
+	return errors.Join(ignoreClosed(serveErr), httpErr, shutErr, render.Shutdown(grace))
 }
 
 func ignoreClosed(err error) error {

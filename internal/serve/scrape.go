@@ -191,7 +191,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	doc, err := fetchFn(r.Context(), req.fetchRequest(ownerID(r)))
+	doc, err := s.fetch(r.Context(), req.fetchRequest(ownerID(r)))
 	if err != nil {
 		writeFetchErr(w, err)
 		return

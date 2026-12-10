@@ -19,7 +19,7 @@ func billingSrv(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return New(st)
+	return newServer(t, st)
 }
 
 func doJSON(t *testing.T, srv http.Handler, method, path, body, key string) (int, map[string]any) {
@@ -45,7 +45,7 @@ func doJSON(t *testing.T, srv http.Handler, method, path, body, key string) (int
 func TestKeyLifecycleAndCap(t *testing.T) {
 	srv := billingSrv(t).Handler()
 	t.Setenv("WEBX_API_KEY", "master")
-	s := New(mustStore(t)) // rebuild so envKey binds
+	s := newServer(t, mustStore(t)) // rebuild so envKey binds
 	srv = s.Handler()
 
 	// no auth configured → open; with env key → unauthorized without it
@@ -92,7 +92,7 @@ func TestMeteringAndQuota(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	t.Setenv("WEBX_API_KEY", "master")
-	s := New(st)
+	s := newServer(t, st)
 	srv := s.Handler()
 
 	// make a key with a tiny quota
@@ -110,12 +110,12 @@ func TestMeteringAndQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	code, out = doJSON(t, srv, "GET", "/doctor", "", raw)
+	code, out = doJSON(t, srv, "GET", "/jobs", "", raw)
 	if code != 402 || out["code"] != "quota_exceeded" {
 		t.Fatalf("over-quota = %d %v, want 402 quota_exceeded", code, out)
 	}
 	// env key is exempt from quota
-	code, _ = doJSON(t, srv, "GET", "/doctor", "", "master")
+	code, _ = doJSON(t, srv, "GET", "/jobs", "", "master")
 	if code != 200 {
 		t.Fatalf("env key over-quota-blocked: %d", code)
 	}
@@ -128,7 +128,7 @@ func TestConcurrencyCap(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	t.Setenv("WEBX_MAX_CONCURRENCY", "1")
-	s := New(st)
+	s := newServer(t, st)
 
 	// hold the one global slot, then a second request must 429
 	release, ok := s.conc.acquire(nil)
@@ -146,7 +146,7 @@ func TestConcurrencyCap(t *testing.T) {
 
 func TestScheduleCRUD(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "master")
-	s := New(mustStore(t))
+	s := newServer(t, mustStore(t))
 	srv := s.Handler()
 
 	code, out := doJSON(t, srv, "POST", "/schedules",

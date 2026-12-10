@@ -32,7 +32,7 @@ func TestReaderMarkdown(t *testing.T) {
 		Markdown: "hello world",
 	}, nil)
 
-	srv := httptest.NewServer(New(nil).Mux)
+	srv := httptest.NewServer(newServer(t, nil).Mux)
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/r/https://example.com")
 	if err != nil {
@@ -65,7 +65,7 @@ func TestReaderCollapsedScheme(t *testing.T) {
 	// ServeMux cleans // → /: /r/https://x arrives at the handler as
 	// https:/x. The reconstruction must restore it.
 	reqs := captureFetch(t, &fetch.Document{FinalURL: "https://example.com", Markdown: "x"}, nil)
-	srv := New(nil)
+	srv := newServer(t, nil)
 	srv.Mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/r/https:/example.com", nil))
 	if len(*reqs) != 1 || (*reqs)[0].URL != "https://example.com" {
 		t.Fatalf("collapsed scheme not repaired: %+v", *reqs)
@@ -74,7 +74,7 @@ func TestReaderCollapsedScheme(t *testing.T) {
 
 func TestReaderQueryPassthrough(t *testing.T) {
 	reqs := captureFetch(t, &fetch.Document{FinalURL: "https://example.com/?x=1&y=2", Markdown: "x"}, nil)
-	srv := httptest.NewServer(New(nil).Mux)
+	srv := httptest.NewServer(newServer(t, nil).Mux)
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/r/https://example.com?x=1&y=2")
 	if err != nil {
@@ -88,7 +88,7 @@ func TestReaderQueryPassthrough(t *testing.T) {
 
 func TestReaderSSRFRefused(t *testing.T) {
 	reqs := captureFetch(t, &fetch.Document{Markdown: "x"}, nil)
-	srv := New(nil)
+	srv := newServer(t, nil)
 	// cleaned-path form — what the handler sees after ServeMux's 307.
 	for _, u := range []string{"/r/http:/169.254.169.254/latest/meta-data", "/r/http:/localhost:8080/admin", "/r/http:/10.0.0.1/"} {
 		rec := httptest.NewRecorder()
@@ -104,7 +104,7 @@ func TestReaderSSRFRefused(t *testing.T) {
 
 func TestReaderJSON(t *testing.T) {
 	captureFetch(t, &fetch.Document{Title: "T", FinalURL: "https://example.com", Markdown: "body"}, nil)
-	srv := New(nil)
+	srv := newServer(t, nil)
 	req := httptest.NewRequest("GET", "/r/https:/example.com", nil)
 	req.Header.Set("Accept", "application/json")
 	rec := httptest.NewRecorder()
@@ -123,7 +123,7 @@ func TestReaderJSON(t *testing.T) {
 
 func TestReaderTokenBudget(t *testing.T) {
 	captureFetch(t, &fetch.Document{FinalURL: "https://example.com", Markdown: strings.Repeat("x", 10000)}, nil)
-	srv := New(nil)
+	srv := newServer(t, nil)
 	req := httptest.NewRequest("GET", "/r/https:/example.com", nil)
 	req.Header.Set("X-Token-Budget", "10") // ~40 chars
 	rec := httptest.NewRecorder()
@@ -134,7 +134,7 @@ func TestReaderTokenBudget(t *testing.T) {
 }
 
 func TestReaderUsageOnEmpty(t *testing.T) {
-	srv := New(nil)
+	srv := newServer(t, nil)
 	rec := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec, httptest.NewRequest("GET", "/r/", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "usage:") {

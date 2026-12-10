@@ -72,7 +72,7 @@ func (s *Server) extract(w http.ResponseWriter, r *http.Request) {
 	// CSS-selector extraction — deterministic, zero LLM cost (Crawl4AI's
 	// JsonCssExtractionStrategy equivalent).
 	if len(req.CSS) > 0 {
-		doc, err := fetchFn(r.Context(), req.scrapeOptions(req.URL).fetchRequest(owner))
+		doc, err := s.fetch(r.Context(), req.scrapeOptions(req.URL).fetchRequest(owner))
 		if err != nil {
 			writeFetchErr(w, err)
 			return

@@ -39,7 +39,7 @@ func TestPostgresContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if err := st.PutPage(ctx, id, JobPage{URL: "u"}); err != nil {
+		if err := st.PutPage(ctx, id, j.Token, JobPage{URL: "u"}); err != nil {
 			t.Fatal(err)
 		}
 	}

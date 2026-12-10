@@ -321,7 +321,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	doc, err := fetchFn(r.Context(), freq)
+	doc, err := s.fetch(r.Context(), freq)
 	if err != nil {
 		writeFetchErr(w, err)
 		return
@@ -406,7 +406,7 @@ func (s *Server) v2Search(w http.ResponseWriter, r *http.Request) {
 		}
 		// Firecrawl inline-scrapes when scrapeOptions asks for it.
 		if req.ScrapeOptions != nil && len(req.ScrapeOptions.Formats) > 0 && s.checkTarget(r.Context(), res.URL) == nil {
-			if doc, err := fetchFn(r.Context(), req.ScrapeOptions.fetchRequest(res.URL)); err == nil {
+			if doc, err := s.fetch(r.Context(), req.ScrapeOptions.fetchRequest(res.URL)); err == nil {
 				d := v2Doc(doc, fmtSet(req.ScrapeOptions.Formats))
 				delete(d, "metadata")
 				for k, v := range d {
@@ -460,7 +460,7 @@ func (s *Server) v2Map(w http.ResponseWriter, r *http.Request) {
 	if req.IgnoreSitemap {
 		// No sitemap (or caller wants fresh discovery) — harvest links
 		// from the live page tree instead.
-		urls, err = fetch.MapLinks(r.Context(), base, req.Limit, req.IncludeSubdomains, fetchFn)
+		urls, err = fetch.MapLinks(r.Context(), base, req.Limit, req.IncludeSubdomains, s.fetch)
 	} else {
 		urls, err = index.DiscoverURLs(r.Context(), base, req.Limit)
 	}
@@ -660,7 +660,7 @@ func (s *Server) v2ExtractOne(r *http.Request, opts *v2ScrapeOptions, u string,
 	}
 	sr := opts.scrapeReq()
 	sr.URL, sr.Formats = u, append(sr.Formats, "html")
-	doc, err := fetchFn(r.Context(), sr.fetchRequest(""))
+	doc, err := s.fetch(r.Context(), sr.fetchRequest(""))
 	if err != nil {
 		item["error"] = err.Error()
 		if c := fetch.ErrorCode(err); c != "" {

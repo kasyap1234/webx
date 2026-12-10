@@ -10,12 +10,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/kasyap1234/webx/web/fetch"
 )
 
 // checkTarget reports whether rawURL may be fetched. It is the only place
 // the server consults the target guard.
 func (s *Server) checkTarget(_ context.Context, rawURL string) error {
 	return s.guard.CheckURL(rawURL)
+}
+
+// fetch is the only way the server fetches a page: it stamps the target
+// policy onto the request, so the dialer (DNS-rebinding safe), every
+// redirect hop and robots lookups enforce it however the request was built.
+func (s *Server) fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.Document, error) {
+	req.Policy = s.guard.Policy()
+	return fetchFn(ctx, req)
 }
 
 // checkTargets vets every URL, returning the first refusal.
