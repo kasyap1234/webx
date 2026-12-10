@@ -3,9 +3,13 @@
 Notable user-facing changes. This project follows semver-ish: breaking API
 changes bump minor, fixes bump patch. `webx version` prints the build.
 
+## [Unreleased]
+
+_Details to be filled in at release time._
+
 ## [v0.1.0] — 2026-10-06
 
-First tagged release — installable binaries, docker image, Homebrew cask,
+First tagged release — installable binaries, docker image, Homebrew formula,
 and a working self-serve license path.
 
 ### Added
@@ -19,8 +23,8 @@ and a working self-serve license path.
 - Maintainer signing key embedded — `webx license check` verifies real
   customer licenses, not just dev-mode ones.
 - Releases: per-binary archives (linux/darwin/windows + amd64/arm64),
-  `ghcr.io/kasyap1234/webx` multi-arch image, `brew install --cask
-  kasyap1234/tap/webx`, SDK publish on tag (env-gated until registry
+  `ghcr.io/kasyap1234/webx` multi-arch image, `brew install
+  kasyap1234/tap/webx` (source formula, not a cask), SDK publish on tag (env-gated until registry
   accounts exist), GitHub Pages deploy for the site + docs.
 - `webx eval` quality harness: search hit-rate/MRR with Wilson CI, extraction
   marker coverage, `--cite` citation-verifier accuracy, `--vs` competitor
