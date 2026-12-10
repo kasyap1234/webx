@@ -1,4 +1,33 @@
-# Review follow-ups (branch improve/100x, 2026-12-10)
+# Review follow-ups (branch improve/100x)
+
+**Status 2026-12-10 (second pass):** every item in groups A, B and C below is
+fixed with a regression test, except the ones listed under "Still open".
+
+## Still open
+
+- **Render: tab slot held while waiting on a busy page session.** Needs the
+  tab-slot and session-lock acquisition reordered in `web/render`.
+- **Robots ignores per-request proxy/skip-TLS.** Needs a `RobotsChecker` API
+  change that reaches callers in serve and index.
+- **Workers, popups and out-of-process iframes aren't intercepted by the
+  render URL policy.** Needs `Target.setAutoAttach` plumbing. Until then,
+  rendering on a multi-tenant server is not fully SSRF-tight against hostile pages.
+- **Browser launch has no explicit timeout.**
+- **Browser DNS rebinding.** Chrome re-resolves after the policy check; closing
+  it fully needs a guarded forward proxy for Chrome.
+- **Postgres code paths have never run against a real database.** CI needs
+  `WEBX_TEST_PG_DSN`.
+- **Maintainer actions in `docs/LAUNCH.md` §0:**
+  - D1 create;
+  - tier maps;
+  - BROWSERLESS_TOKEN;
+  - run the docpacks and bench workflows;
+  - publish SDK 0.2.0.
+
+---
+
+Original findings (kept for history):
+
 
 Open findings from the independent review of `main...improve/100x`. None are
 fixed yet. Grouped by file area so each group can go to one agent.
