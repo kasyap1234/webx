@@ -39,6 +39,9 @@ type webhookSender struct {
 func newWebhookSender(s *Server) *webhookSender {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // never tunnel a user-supplied URL through an ambient proxy
+	// Dial through the policy: a hostname that resolves private at delivery
+	// time (DNS rebinding) is refused even though CheckURL passed earlier.
+	tr.DialContext = s.guard.Policy().Dialer(webhookTimeout).DialContext
 	ctx, cancel := context.WithCancel(context.Background())
 	return &webhookSender{
 		s: s, ctx: ctx, cancel: cancel,

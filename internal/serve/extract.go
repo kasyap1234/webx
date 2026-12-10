@@ -4,6 +4,7 @@ package serve
 // from many/wildcard targets through the job pipeline.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -72,7 +73,7 @@ func (s *Server) extract(w http.ResponseWriter, r *http.Request) {
 	// CSS-selector extraction — deterministic, zero LLM cost (Crawl4AI's
 	// JsonCssExtractionStrategy equivalent).
 	if len(req.CSS) > 0 {
-		doc, err := fetchFn(r.Context(), req.scrapeOptions(req.URL).fetchRequest(owner))
+		doc, err := s.fetch(r.Context(), req.scrapeOptions(req.URL).fetchRequest(owner))
 		if err != nil {
 			writeFetchErr(w, err)
 			return
@@ -85,7 +86,7 @@ func (s *Server) extract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"success": true, "data": data, "url": doc.FinalURL})
 		return
 	}
-	res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{
+	res, err := s.llmExtract(r.Context(), fetch.ExtractRequest{
 		URL: req.URL, Schema: req.Schema, Prompt: req.Prompt,
 		Browser: req.Browser, Session: scopedSession(owner, req.Session),
 	})
@@ -94,4 +95,21 @@ func (s *Server) extract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"success": res.OK, "data": res.Data, "model": res.Model, "err": res.Err})
+}
+
+// llmExtract runs fetch.Extract with the page fetched through the guarded
+// s.fetch: fetch.Extract's own fetch path takes no policy, so the server
+// always hands it the page text. req.Session is already tenant-scoped.
+func (s *Server) llmExtract(ctx context.Context, req fetch.ExtractRequest) (*fetch.ExtractResult, error) {
+	if req.Markdown == "" {
+		doc, err := s.fetch(ctx, fetch.FetchRequest{URL: req.URL, Browser: req.Browser, Session: req.Session})
+		if err != nil {
+			return nil, err
+		}
+		req.Title, req.Markdown = doc.Title, doc.Markdown
+	}
+	if req.Markdown == "" { // a non-empty value is what stops Extract refetching unguarded
+		req.Markdown = "(the page has no extractable text)"
+	}
+	return fetch.Extract(ctx, req)
 }

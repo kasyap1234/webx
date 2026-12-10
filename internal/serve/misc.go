@@ -148,8 +148,10 @@ func (s *Server) research(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": "/crawl/" + job.ID})
 		return
 	}
-	rep, err := research.Run(r.Context(), p.Query,
-		research.Options{MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema}, nil)
+	rep, err := research.Run(r.Context(), p.Query, research.Options{
+		MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema,
+		Policy: s.guard.Policy(),
+	}, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -167,7 +169,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {claim}")
 		return
 	}
-	v, err := research.Verify(r.Context(), p.Claim, p.MaxSources, nil)
+	v, err := research.VerifyWith(r.Context(), p.Claim, p.MaxSources, s.guard.Policy(), nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -232,7 +234,8 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 10
 	}
-	idx := s.indexFor(r)
+	idx, done := s.indexFor(r)
+	defer done()
 	if !p.Web {
 		if idx == nil {
 			writeErr(w, http.StatusServiceUnavailable, "no local index — run webx index/seed first")
@@ -258,7 +261,7 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
 			return
 		}
-		doc, ferr := fetchFn(r.Context(), (&scrapeReq{URL: p.URL}).fetchRequest(ownerID(r)))
+		doc, ferr := s.fetch(r.Context(), (&scrapeReq{URL: p.URL}).fetchRequest(ownerID(r)))
 		if ferr != nil {
 			writeErr(w, http.StatusBadGateway, "fetch source page: "+ferr.Error())
 			return
@@ -270,7 +273,7 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "couldn't distill a signature from "+p.URL)
 		return
 	}
-	resp := searchFn(r.Context(), search.Request{Query: terms, Num: limit + 4})
+	resp := s.searchWeb(r.Context(), search.Request{Query: terms, Num: limit + 4})
 	self := strings.TrimSuffix(strings.TrimPrefix(
 		strings.TrimPrefix(strings.TrimPrefix(page.URL, "https://"), "http://"), "www."), "/")
 	out := make([]search.Result, 0, limit)
@@ -312,7 +315,8 @@ func (s *Server) pageMD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "?url= required")
 		return
 	}
-	idx := s.indexFor(r)
+	idx, done := s.indexFor(r)
+	defer done()
 	if idx == nil {
 		writeErr(w, http.StatusServiceUnavailable, "no index")
 		return

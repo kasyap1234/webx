@@ -108,6 +108,7 @@ var sqliteMigrations = []migration{
 		`ALTER TABLE job_pages_v2 RENAME TO job_pages`,
 		`CREATE INDEX job_pages_job ON job_pages(job_id, id)`,
 	)},
+	{3, steps(`ALTER TABLE jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0`)},
 }
 
 func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, col, def string) error {
@@ -120,7 +121,7 @@ func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, col, def string)
 	return err
 }
 
-const sqliteJobCols = `id,owner_id,kind,status,created_at,updated_at,total,done,params,error,result`
+const sqliteJobCols = `id,owner_id,kind,status,created_at,updated_at,total,done,params,error,result,lease_token`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -129,7 +130,7 @@ func scanSQLiteJob(r rowScanner) (*Job, error) {
 	var created, updated int64
 	var params, status string
 	if err := r.Scan(&j.ID, &j.OwnerID, &j.Kind, &status, &created, &updated,
-		&j.Total, &j.Done, &params, &j.Error, &j.Result); err != nil {
+		&j.Total, &j.Done, &params, &j.Error, &j.Result, &j.Token); err != nil {
 		return nil, err
 	}
 	j.Status = Status(status)
@@ -223,16 +224,22 @@ func (s *SQLite) Transition(ctx context.Context, id string, to Status, errMsg st
 	return affected(res, err)
 }
 
-func (s *SQLite) SetTotal(ctx context.Context, id string, total int) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET total=?, updated_at=? WHERE id=?`, total, time.Now().Unix(), id)
-	return err
+func (s *SQLite) SetTotal(ctx context.Context, id string, token int64, total int) error {
+	return fenced(s.db.ExecContext(ctx,
+		`UPDATE jobs SET total=?, updated_at=? WHERE id=? AND lease_token=?`, total, time.Now().Unix(), id, token))
 }
 
-func (s *SQLite) SetResult(ctx context.Context, id, result string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET result=?, updated_at=? WHERE id=?`, result, time.Now().Unix(), id)
-	return err
+func (s *SQLite) SetResult(ctx context.Context, id string, token int64, result string) error {
+	return fenced(s.db.ExecContext(ctx,
+		`UPDATE jobs SET result=?, updated_at=? WHERE id=? AND lease_token=?`, result, time.Now().Unix(), id, token))
+}
+
+func (s *SQLite) Finish(ctx context.Context, id string, token int64, to Status, errMsg string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET status=?, error=?, lease_until=0, updated_at=?
+		 WHERE id=? AND lease_token=? AND status IN ('queued','running')`,
+		string(to), errMsg, time.Now().Unix(), id, token)
+	return affected(res, err)
 }
 
 // ClaimJob atomically takes the oldest queued job — or a running job whose
@@ -257,7 +264,7 @@ func (s *SQLite) ClaimJob(ctx context.Context, lease time.Duration) (*Job, error
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE jobs SET status='running', lease_until=?, updated_at=? WHERE id=?`,
+		`UPDATE jobs SET status='running', lease_until=?, lease_token=lease_token+1, updated_at=? WHERE id=?`,
 		now.Add(lease).Unix(), now.Unix(), id); err != nil {
 		return nil, err
 	}
@@ -268,15 +275,15 @@ func (s *SQLite) ClaimJob(ctx context.Context, lease time.Duration) (*Job, error
 	return j, tx.Commit()
 }
 
-func (s *SQLite) Heartbeat(ctx context.Context, id string, lease time.Duration) (bool, error) {
+func (s *SQLite) Heartbeat(ctx context.Context, id string, token int64, lease time.Duration) (bool, error) {
 	now := time.Now()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE jobs SET lease_until=?, updated_at=? WHERE id=? AND status='running'`,
-		now.Add(lease).Unix(), now.Unix(), id)
+		`UPDATE jobs SET lease_until=?, updated_at=? WHERE id=? AND lease_token=? AND status='running'`,
+		now.Add(lease).Unix(), now.Unix(), id, token)
 	return affected(res, err)
 }
 
-func (s *SQLite) Requeue(ctx context.Context, id string) error {
+func (s *SQLite) Requeue(ctx context.Context, id string, token int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -284,8 +291,8 @@ func (s *SQLite) Requeue(ctx context.Context, id string) error {
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE jobs SET status='queued', done=0, lease_until=0, updated_at=?
-		 WHERE id=? AND status='running'`, time.Now().Unix(), id)
-	if ok, err := affected(res, err); err != nil || !ok {
+		 WHERE id=? AND lease_token=? AND status='running'`, time.Now().Unix(), id, token)
+	if err := fenced(res, err); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM job_pages WHERE job_id=?`, id); err != nil {
@@ -294,7 +301,7 @@ func (s *SQLite) Requeue(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (s *SQLite) PutPage(ctx context.Context, jobID string, p JobPage) error {
+func (s *SQLite) PutPage(ctx context.Context, jobID string, token int64, p JobPage) error {
 	meta := p.Meta
 	if meta == nil {
 		meta = json.RawMessage(`{}`)
@@ -305,13 +312,13 @@ func (s *SQLite) PutPage(ctx context.Context, jobID string, p JobPage) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO job_pages(job_id,url,title,body,meta,created_at) VALUES (?,?,?,?,?,?)`,
-		jobID, p.URL, p.Title, p.Body, string(meta), now); err != nil {
+	if err := fenced(tx.ExecContext(ctx,
+		`UPDATE jobs SET done = done + 1, updated_at=? WHERE id=? AND lease_token=?`, now, jobID, token)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE jobs SET done = done + 1, updated_at=? WHERE id=?`, now, jobID); err != nil {
+		`INSERT INTO job_pages(job_id,url,title,body,meta,created_at) VALUES (?,?,?,?,?,?)`,
+		jobID, p.URL, p.Title, p.Body, string(meta), now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -410,6 +417,15 @@ func affected(res sql.Result, err error) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// fenced maps a fenced write that matched no row to ErrLeaseLost.
+func fenced(res sql.Result, err error) error {
+	ok, err := affected(res, err)
+	if err == nil && !ok {
+		return ErrLeaseLost
+	}
+	return err
 }
 
 var _ Store = (*SQLite)(nil)

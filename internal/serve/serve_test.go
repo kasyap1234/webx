@@ -23,7 +23,7 @@ func testServer(t *testing.T) (*httptest.Server, store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	srv := httptest.NewServer(New(st).Mux)
+	srv := httptest.NewServer(newServer(t, st).Mux)
 	t.Cleanup(srv.Close)
 	return srv, st
 }
@@ -128,12 +128,8 @@ func TestBatchJobRuns(t *testing.T) {
 
 func TestAuthMiddleware(t *testing.T) {
 	t.Setenv("WEBX_API_KEY", "sekrit")
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "jobs.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	srv := httptest.NewServer(New(st).Handler())
+	st := mustStore(t)
+	srv := httptest.NewServer(newServer(t, st).Handler())
 	defer srv.Close()
 
 	get := func(path, auth string) int {

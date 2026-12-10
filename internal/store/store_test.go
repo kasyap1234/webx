@@ -39,7 +39,7 @@ func TestSQLiteJobLifecycle(t *testing.T) {
 
 	// pages accumulate + bump done
 	for i := 0; i < 3; i++ {
-		if err := st.PutPage(ctx, "j1", JobPage{URL: "https://example.com/a", Title: "a"}); err != nil {
+		if err := st.PutPage(ctx, "j1", claimed.Token, JobPage{URL: "https://example.com/a", Title: "a"}); err != nil {
 			t.Fatal(err)
 		}
 	}

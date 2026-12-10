@@ -78,7 +78,7 @@ func TestLeaseReclaim(t *testing.T) {
 	if err != nil || j.ID != "j1" || j.Status != Running {
 		t.Fatalf("expired lease not reclaimed: %v %v", j, err)
 	}
-	if ok, err := st.Heartbeat(ctx, "j1", time.Hour); err != nil || !ok {
+	if ok, err := st.Heartbeat(ctx, "j1", j.Token, time.Hour); err != nil || !ok {
 		t.Fatalf("heartbeat on running job = %v %v", ok, err)
 	}
 }
@@ -93,7 +93,7 @@ func TestTransitionNeverOverwritesCancel(t *testing.T) {
 	if ok, _ := st.Transition(ctx, "j1", Completed, ""); ok {
 		t.Fatal("late finish overwrote the cancel")
 	}
-	if ok, _ := st.Heartbeat(ctx, "j1", time.Hour); ok {
+	if ok, _ := st.Heartbeat(ctx, "j1", 1, time.Hour); ok {
 		t.Fatal("heartbeat succeeded on a cancelled job")
 	}
 	if j, _ := st.GetJob(ctx, "j1"); j.Status != Cancelled {
@@ -105,8 +105,8 @@ func TestRequeueDiscardsPartialPages(t *testing.T) {
 	st, ctx := openTestSQLite(t), context.Background()
 	st.CreateJob(ctx, &Job{ID: "j1", Kind: "crawl"})
 	st.ClaimJob(ctx, time.Hour)
-	st.PutPage(ctx, "j1", JobPage{URL: "https://a"})
-	if err := st.Requeue(ctx, "j1"); err != nil {
+	st.PutPage(ctx, "j1", 1, JobPage{URL: "https://a"})
+	if err := st.Requeue(ctx, "j1", 1); err != nil {
 		t.Fatal(err)
 	}
 	j, _ := st.GetJob(ctx, "j1")
@@ -124,7 +124,7 @@ func TestKeysetPagination(t *testing.T) {
 	// All pages land in the same second — the old created_at+OFFSET order
 	// was unstable here.
 	for i := 0; i < 7; i++ {
-		st.PutPage(ctx, "j1", JobPage{URL: string(rune('a' + i))})
+		st.PutPage(ctx, "j1", 0, JobPage{URL: string(rune('a' + i))})
 	}
 	var seen string
 	var after int64

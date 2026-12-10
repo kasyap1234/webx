@@ -104,7 +104,7 @@ func (s *Server) execute(parent context.Context, job *store.Job) {
 	if parent.Err() != nil {
 		fresh, done := run.finalContext()
 		defer done()
-		if err := s.store.Requeue(fresh, job.ID); err != nil {
+		if err := s.store.Requeue(fresh, job.ID, job.Token); err != nil && !errors.Is(err, store.ErrLeaseLost) {
 			slog.Error("webx worker: requeue on shutdown failed", "job", job.ID, "err", err)
 		}
 	}
@@ -142,7 +142,7 @@ func (r *jobRun) keepLease() (stop func()) {
 			case <-r.ctx.Done():
 				return
 			case <-t.C:
-				if ok, err := r.s.store.Heartbeat(r.ctx, r.job.ID, leaseTTL); err == nil && !ok {
+				if ok, err := r.s.store.Heartbeat(r.ctx, r.job.ID, r.job.Token, leaseTTL); err == nil && !ok {
 					r.cancel()
 					return
 				}
@@ -172,8 +172,10 @@ func (r *jobRun) userCancelled() bool {
 // and cancels the run if the job was cancelled meanwhile — so cancel takes
 // effect at page granularity and durable results up to it are kept.
 func (r *jobRun) page(p store.JobPage, units int64) {
-	if err := r.s.store.PutPage(r.ctx, r.job.ID, p); err != nil {
-		if r.ctx.Err() == nil {
+	if err := r.s.store.PutPage(r.ctx, r.job.ID, r.job.Token, p); err != nil {
+		if errors.Is(err, store.ErrLeaseLost) {
+			r.cancel() // reclaimed elsewhere: stop work that can no longer land
+		} else if r.ctx.Err() == nil {
 			slog.Warn("webx worker: put page failed", "job", r.job.ID, "err", err)
 		}
 		return
@@ -195,7 +197,7 @@ func (r *jobRun) complete(webhook, secret string) {
 	}
 	fresh, done := r.finalContext()
 	defer done()
-	if _, err := r.s.store.Transition(fresh, r.job.ID, store.Completed, ""); err != nil {
+	if _, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Completed, ""); err != nil {
 		slog.Error("webx worker: finish failed", "job", r.job.ID, "err", err)
 	}
 	if webhook != "" {
@@ -209,7 +211,7 @@ func (r *jobRun) fail(msg string) {
 	}
 	fresh, done := r.finalContext()
 	defer done()
-	if _, err := r.s.store.Transition(fresh, r.job.ID, store.Failed, msg); err != nil {
+	if _, err := r.s.store.Finish(fresh, r.job.ID, r.job.Token, store.Failed, msg); err != nil {
 		slog.Error("webx worker: fail write failed", "job", r.job.ID, "err", err)
 	}
 }
@@ -268,11 +270,11 @@ func (s *Server) runCrawl(run *jobRun) {
 			return
 		}
 	}
-	_, err := fetch.Crawl(run.ctx, fetch.CrawlRequest{
+	_, err := crawlFn(run.ctx, fetch.CrawlRequest{
 		Start: p.URL, Query: p.Goal, Limit: p.Limit, Depth: p.Depth,
 		Concurrency: p.Concurrency, SameHost: true,
 		IncludePaths: p.IncludePaths, ExcludePaths: p.ExcludePaths,
-		Embedder: embedder,
+		Embedder: embedder, Policy: s.guard.Policy(),
 		Progress: func(pg fetch.CrawlPage) { s.crawlPage(run, pg) },
 	}, nil)
 	if err != nil && !run.userCancelled() {
@@ -350,7 +352,7 @@ func (s *Server) batchOne(run *jobRun, opts scrapeReq, u string) {
 		return
 	}
 	opts.URL = u
-	doc, err := fetchFn(run.ctx, opts.fetchRequest(run.job.OwnerID))
+	doc, err := s.fetch(run.ctx, opts.fetchRequest(run.job.OwnerID))
 	if err != nil {
 		run.page(errPage(u, err), 0)
 		return

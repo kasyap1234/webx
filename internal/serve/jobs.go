@@ -40,13 +40,14 @@ func (s *Server) runResearchJob(run *jobRun) {
 	}
 	rep, err := research.Run(run.ctx, p.Query, research.Options{
 		MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema,
+		Policy: s.guard.Policy(),
 	}, nil)
 	if err != nil {
 		run.fail(err.Error())
 		return
 	}
 	raw, _ := json.Marshal(rep)
-	_ = s.store.SetResult(run.ctx, run.job.ID, string(raw))
+	_ = s.store.SetResult(run.ctx, run.job.ID, run.job.Token, string(raw))
 	// Sources land as pages too — the pagination/SSE/progress views stay
 	// meaningful for long reports. Each source is one metered result.
 	for _, src := range rep.Sources {
@@ -79,7 +80,7 @@ func (s *Server) runExtractJob(run *jobRun) {
 		run.fail("no urls resolved")
 		return
 	}
-	_ = s.store.SetTotal(run.ctx, run.job.ID, len(targets))
+	_ = s.store.SetTotal(run.ctx, run.job.ID, run.job.Token, len(targets))
 
 	sem := make(chan struct{}, extractWorkers)
 	var wg sync.WaitGroup
@@ -154,7 +155,7 @@ func (s *Server) extractOne(run *jobRun, p extractReq, u string) {
 		s.extractCSS(run, p, u)
 		return
 	}
-	res, err := fetch.Extract(run.ctx, fetch.ExtractRequest{
+	res, err := s.llmExtract(run.ctx, fetch.ExtractRequest{
 		URL: u, Schema: p.Schema, Prompt: p.Prompt, Browser: p.Browser,
 		Session: scopedSession(run.job.OwnerID, p.Session),
 	})
@@ -168,7 +169,7 @@ func (s *Server) extractOne(run *jobRun, p extractReq, u string) {
 }
 
 func (s *Server) extractCSS(run *jobRun, p extractReq, u string) {
-	doc, err := fetchFn(run.ctx, p.scrapeOptions(u).fetchRequest(run.job.OwnerID))
+	doc, err := s.fetch(run.ctx, p.scrapeOptions(u).fetchRequest(run.job.OwnerID))
 	if err != nil {
 		run.page(errPage(u, err), 0)
 		return
@@ -268,7 +269,7 @@ func (s *Server) runAgentJob(run *jobRun) {
 		return
 	}
 	raw, _ := json.Marshal(out["data"])
-	_ = s.store.SetResult(run.ctx, run.job.ID, string(raw))
+	_ = s.store.SetResult(run.ctx, run.job.ID, run.job.Token, string(raw))
 	if sources, ok := out["sources"].([]map[string]any); ok {
 		for _, src := range sources {
 			u, _ := src["url"].(string)
@@ -343,7 +344,7 @@ func (s *Server) rawCandidates(ctx context.Context, req agentReq, limit int, exp
 		}
 		return c, nil
 	}
-	resp := searchFn(ctx, search.Request{Query: req.Goal, Num: limit * 2})
+	resp := s.searchWeb(ctx, search.Request{Query: req.Goal, Num: limit * 2})
 	c := make([]string, 0, limit*2)
 	for _, r := range resp.Results {
 		c = append(c, r.URL)
@@ -413,7 +414,7 @@ func (s *Server) agentExtract(ctx context.Context, owner string, req agentReq, c
 // when the page could not be read.
 func (s *Server) agentRead(ctx context.Context, owner string, req agentReq, u string) (agentAnswer, map[string]any) {
 	opts := &scrapeReq{URL: u, Fit: req.Goal, Render: req.Render}
-	doc, err := fetchFn(ctx, opts.fetchRequest(owner))
+	doc, err := s.fetch(ctx, opts.fetchRequest(owner))
 	if err == nil {
 		err = s.checkTarget(ctx, doc.FinalURL)
 	}
@@ -430,7 +431,7 @@ func (s *Server) agentRead(ctx context.Context, owner string, req agentReq, u st
 	if md == "" {
 		md = doc.Markdown
 	}
-	res, err := fetch.Extract(ctx, fetch.ExtractRequest{
+	res, err := s.llmExtract(ctx, fetch.ExtractRequest{
 		URL: doc.FinalURL, Title: doc.Title, Markdown: md,
 		Schema: schema, Prompt: req.Goal,
 	})

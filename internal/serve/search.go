@@ -72,7 +72,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	resp := searchFn(r.Context(), search.Request{
+	resp := s.searchWeb(r.Context(), search.Request{
 		Query: req.Query, Num: req.Limit, Providers: req.Providers,
 		Site: req.Site, Scrape: scrape, ScrapeChars: req.ScrapeChars,
 		HighlightsOnly: highlightsOnly, Rerank: req.Rerank, Answer: req.Answer,
@@ -172,7 +172,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 	if num <= 0 {
 		num = 5
 	}
-	resp := searchFn(r.Context(), search.Request{
+	resp := s.searchWeb(r.Context(), search.Request{
 		Query: req.Query, Num: num, Providers: req.Providers,
 		Domains: req.Domains, Scrape: true, ScrapeChars: 8000,
 	})

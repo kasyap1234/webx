@@ -297,7 +297,8 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 
 	// maxAge — serve the indexed snapshot when fresh.
 	if opts.MaxAge > 0 {
-		if idx := s.indexFor(r); idx != nil {
+		if idx, done := s.indexFor(r); idx != nil {
+			defer done()
 			if page, err := idx.Get(r.Context(), req.URL); err == nil &&
 				time.Since(page.FetchedAt).Milliseconds() < opts.MaxAge {
 				data := map[string]any{
@@ -321,7 +322,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	doc, err := fetchFn(r.Context(), freq)
+	doc, err := s.fetch(r.Context(), freq)
 	if err != nil {
 		writeFetchErr(w, err)
 		return
@@ -330,7 +331,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 	// {"type":"json","schema":..,"prompt":..} → LLM extraction on the doc we
 	// already fetched.
 	if schema, prompt, ok := opts.Formats.jsonSpec(); ok {
-		res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{
+		res, err := s.llmExtract(r.Context(), fetch.ExtractRequest{
 			URL: doc.FinalURL, Markdown: doc.Markdown, Title: doc.Title,
 			Schema: schema, Prompt: prompt,
 		})
@@ -392,7 +393,7 @@ func (s *Server) v2Search(w http.ResponseWriter, r *http.Request) {
 	if sreq.Answer && !sreq.Scrape {
 		sreq.Scrape, sreq.HighlightsOnly = true, true
 	}
-	resp := searchFn(r.Context(), sreq)
+	resp := s.searchWeb(r.Context(), sreq)
 	data := map[string]any{"web": []map[string]any{}}
 	for i, res := range resp.Results {
 		item := map[string]any{
@@ -406,7 +407,7 @@ func (s *Server) v2Search(w http.ResponseWriter, r *http.Request) {
 		}
 		// Firecrawl inline-scrapes when scrapeOptions asks for it.
 		if req.ScrapeOptions != nil && len(req.ScrapeOptions.Formats) > 0 && s.checkTarget(r.Context(), res.URL) == nil {
-			if doc, err := fetchFn(r.Context(), req.ScrapeOptions.fetchRequest(res.URL)); err == nil {
+			if doc, err := s.fetch(r.Context(), req.ScrapeOptions.fetchRequest(res.URL)); err == nil {
 				d := v2Doc(doc, fmtSet(req.ScrapeOptions.Formats))
 				delete(d, "metadata")
 				for k, v := range d {
@@ -460,7 +461,7 @@ func (s *Server) v2Map(w http.ResponseWriter, r *http.Request) {
 	if req.IgnoreSitemap {
 		// No sitemap (or caller wants fresh discovery) — harvest links
 		// from the live page tree instead.
-		urls, err = fetch.MapLinks(r.Context(), base, req.Limit, req.IncludeSubdomains, fetchFn)
+		urls, err = fetch.MapLinks(r.Context(), base, req.Limit, req.IncludeSubdomains, s.fetch)
 	} else {
 		urls, err = index.DiscoverURLs(r.Context(), base, req.Limit)
 	}
@@ -650,7 +651,7 @@ func (s *Server) v2ExtractOne(r *http.Request, opts *v2ScrapeOptions, u string,
 	schema, css map[string]any, prompt string) map[string]any {
 	item := map[string]any{"url": u}
 	if len(css) == 0 {
-		res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{URL: u, Schema: schema, Prompt: prompt})
+		res, err := s.llmExtract(r.Context(), fetch.ExtractRequest{URL: u, Schema: schema, Prompt: prompt})
 		if err != nil {
 			item["error"] = err.Error()
 		} else {
@@ -660,7 +661,7 @@ func (s *Server) v2ExtractOne(r *http.Request, opts *v2ScrapeOptions, u string,
 	}
 	sr := opts.scrapeReq()
 	sr.URL, sr.Formats = u, append(sr.Formats, "html")
-	doc, err := fetchFn(r.Context(), sr.fetchRequest(""))
+	doc, err := s.fetch(r.Context(), sr.fetchRequest(""))
 	if err != nil {
 		item["error"] = err.Error()
 		if c := fetch.ErrorCode(err); c != "" {
