@@ -38,6 +38,7 @@ type UsageRow struct {
 // Schedule is a recurring job — cron spec + the action payload to enqueue.
 type Schedule struct {
 	ID       string          `json:"id"`
+	OwnerID  string          `json:"owner_id,omitempty"` // creating key; fired jobs belong to it
 	Name     string          `json:"name"`
 	Cron     string          `json:"cron"`
 	Timezone string          `json:"timezone"`
@@ -47,6 +48,13 @@ type Schedule struct {
 	Enabled  bool            `json:"enabled"`
 	NextRun  time.Time       `json:"next_run"`
 	LastRun  time.Time       `json:"last_run,omitempty"`
+}
+
+// UsageDelta is a coalesced batch of metered work for one key+endpoint.
+type UsageDelta struct {
+	KeyID, Endpoint string
+	Requests, Units int64
+	Ms              int64
 }
 
 // AuditEvent is one authenticated request — the enterprise compliance trail.
@@ -71,14 +79,19 @@ type Billing interface {
 	DeleteKey(ctx context.Context, id string) error
 	// Metering — one row per key/day/endpoint, upserted
 	PutUsage(ctx context.Context, keyID, endpoint string, units, ms int64) error
+	PutUsageBatch(ctx context.Context, deltas []UsageDelta) error
 	UsageReport(ctx context.Context, sinceDay string, keyID string) ([]UsageRow, error)
 	MonthUnits(ctx context.Context, keyID string) (int64, error)
 	// Schedules
 	CreateSchedule(ctx context.Context, s *Schedule) error
 	ListSchedules(ctx context.Context) ([]*Schedule, error)
+	GetSchedule(ctx context.Context, id string) (*Schedule, error)
 	UpdateSchedule(ctx context.Context, id string, mutate func(*Schedule)) error
+	// ClaimSchedule atomically advances an enabled schedule from the next_run
+	// the caller observed to next — only one replica wins a given firing.
+	ClaimSchedule(ctx context.Context, id string, observed, next, firedAt time.Time) (bool, error)
 	DeleteSchedule(ctx context.Context, id string) error
 	// Audit
-	PutAudit(ctx context.Context, e AuditEvent) error
+	PutAuditBatch(ctx context.Context, events []AuditEvent) error
 	ListAudit(ctx context.Context, limit int) ([]AuditEvent, error)
 }

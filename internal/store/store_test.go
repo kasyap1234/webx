@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSQLiteJobLifecycle(t *testing.T) {
@@ -25,14 +26,14 @@ func TestSQLiteJobLifecycle(t *testing.T) {
 	}
 
 	// claim moves queued → running exactly once
-	claimed, err := st.ClaimJob(ctx)
+	claimed, err := st.ClaimJob(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if claimed.ID != "j1" || claimed.Status != Running {
 		t.Fatalf("claimed = %+v", claimed)
 	}
-	if _, err := st.ClaimJob(ctx); err != ErrNoJob {
+	if _, err := st.ClaimJob(ctx, time.Minute); err != ErrNoJob {
 		t.Fatalf("second claim = %v, want ErrNoJob", err)
 	}
 
@@ -86,7 +87,7 @@ func TestClaimRace(t *testing.T) {
 	// three claims → three distinct jobs, fourth → ErrNoJob
 	seen := map[string]bool{}
 	for i := 0; i < 3; i++ {
-		j, err := st.ClaimJob(ctx)
+		j, err := st.ClaimJob(ctx, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +96,7 @@ func TestClaimRace(t *testing.T) {
 		}
 		seen[j.ID] = true
 	}
-	if _, err := st.ClaimJob(ctx); err != ErrNoJob {
+	if _, err := st.ClaimJob(ctx, time.Minute); err != ErrNoJob {
 		t.Fatalf("fourth claim = %v, want ErrNoJob", err)
 	}
 }

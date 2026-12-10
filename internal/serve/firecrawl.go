@@ -2,7 +2,6 @@ package serve
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -190,33 +189,49 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// toFetchRequest maps v2 options onto our internal fetch request.
-func (o *v2ScrapeOptions) toFetchRequest() fetch.FetchRequest {
+// scrapeReq lowers v2 options onto the shared option set, so Firecrawl-compat
+// routes use the same fetch mapping as every native route. Nil-safe.
+func (o *v2ScrapeOptions) scrapeReq() *scrapeReq {
 	if o == nil {
-		return fetch.FetchRequest{}
+		return &scrapeReq{}
 	}
-	wantShot := o.Formats.has("screenshot") || o.Formats.has("screenshot@fullpage")
-	actions := ""
+	names := make([]string, len(o.Formats))
+	for i, f := range o.Formats {
+		names[i] = f.name
+	}
+	req := &scrapeReq{
+		Formats:    names,
+		Render:     o.WaitFor > 0 || o.Proxy == "stealth" || o.Proxy == "auto",
+		WaitMs:     o.WaitFor,
+		Timeout:    time.Duration(o.Timeout) * time.Millisecond,
+		Include:    o.IncludeTags,
+		Exclude:    o.ExcludeTags,
+		ShotOpts:   o.Formats.shot(),
+		Screenshot: o.Formats.has("screenshot") || o.Formats.has("screenshot@fullpage"),
+	}
 	if o.Actions != nil {
-		actions = o.Actions.toDSL()
+		req.Actions = o.Actions.toDSL()
 	}
-	render := actions != "" || wantShot || o.WaitFor > 0 ||
-		o.Proxy == "stealth" || o.Proxy == "auto"
-	req := fetch.FetchRequest{
-		Render:           render,
-		WaitMs:           o.WaitFor,
-		Actions:          actions,
-		Screenshot:       wantShot,
-		Timeout:          time.Duration(o.Timeout) * time.Millisecond,
-		IncludeSelectors: o.IncludeTags,
-		ExcludeSelectors: o.ExcludeTags,
-		WantHTML:         o.Formats.has("html") || o.Formats.has("rawhtml"),
-		WantLinks:        o.Formats.has("links"),
-		Summary:          o.Formats.has("summary"),
-		Fit:              "",
-	}
-	o.Formats.shot().shotFields(&req)
 	return req
+}
+
+// fetchRequest maps v2 options (nil-safe) for one URL.
+func (o *v2ScrapeOptions) fetchRequest(url string) fetch.FetchRequest {
+	req := o.scrapeReq()
+	req.URL = url
+	return req.fetchRequest("")
+}
+
+// webhookOf unpacks Firecrawl's webhook field: a URL string or {url, secret}.
+func webhookOf(v any) (url, secret string) {
+	switch wh := v.(type) {
+	case string:
+		return wh, ""
+	case map[string]any:
+		url, _ = wh["url"].(string)
+		secret, _ = wh["secret"].(string) // HMAC key — X-Webx-Signature
+	}
+	return url, secret
 }
 
 // v2Doc reshapes a Document into Firecrawl's data object — field names are
@@ -274,7 +289,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {url}")
 		return
 	}
-	if err := s.guard.CheckURL(req.URL); err != nil {
+	if err := s.checkTarget(r.Context(), req.URL); err != nil {
 		writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
 		return
 	}
@@ -282,7 +297,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 
 	// maxAge — serve the indexed snapshot when fresh.
 	if opts.MaxAge > 0 {
-		if idx := s.index(); idx != nil {
+		if idx := s.indexFor(r); idx != nil {
 			if page, err := idx.Get(r.Context(), req.URL); err == nil &&
 				time.Since(page.FetchedAt).Milliseconds() < opts.MaxAge {
 				data := map[string]any{
@@ -299,8 +314,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	freq := opts.toFetchRequest()
-	freq.URL = req.URL
+	freq := opts.fetchRequest(req.URL)
 	if req.Actions != nil {
 		if _, err := render.ParseActions(freq.Actions); err != nil {
 			writeErr(w, http.StatusBadRequest, "actions: "+err.Error())
@@ -391,10 +405,8 @@ func (s *Server) v2Search(w http.ResponseWriter, r *http.Request) {
 			item["imageUrl"] = res.ImageURL
 		}
 		// Firecrawl inline-scrapes when scrapeOptions asks for it.
-		if req.ScrapeOptions != nil && len(req.ScrapeOptions.Formats) > 0 {
-			freq := req.ScrapeOptions.toFetchRequest()
-			freq.URL = res.URL
-			if doc, err := fetchFn(r.Context(), freq); err == nil {
+		if req.ScrapeOptions != nil && len(req.ScrapeOptions.Formats) > 0 && s.checkTarget(r.Context(), res.URL) == nil {
+			if doc, err := fetchFn(r.Context(), req.ScrapeOptions.fetchRequest(res.URL)); err == nil {
 				d := v2Doc(doc, fmtSet(req.ScrapeOptions.Formats))
 				delete(d, "metadata")
 				for k, v := range d {
@@ -435,7 +447,7 @@ func (s *Server) v2Map(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(u, "://") {
 		u = "https://" + u
 	}
-	if err := s.guard.CheckURL(u); err != nil {
+	if err := s.checkTarget(r.Context(), u); err != nil {
 		writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
 		return
 	}
@@ -472,8 +484,7 @@ func (s *Server) v2Map(w http.ResponseWriter, r *http.Request) {
 // v2Crawl queues a crawl job — {url, includePaths, excludePaths, maxDepth,
 // limit, webhook, scrapeOptions} → {id, url}.
 func (s *Server) v2Crawl(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, "no job store configured")
+	if !s.needStore(w) {
 		return
 	}
 	var req struct {
@@ -491,61 +502,43 @@ func (s *Server) v2Crawl(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {url}")
 		return
 	}
-	if !strings.Contains(req.URL, "://") {
-		req.URL = "https://" + req.URL
+	if req.Limit <= 0 {
+		req.Limit = 30
 	}
-	if err := s.guard.CheckURL(req.URL); err != nil {
-		writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
-		return
-	}
-	limit := req.Limit
-	if limit <= 0 {
-		limit = 30
-	}
-	hook, hookSecret := "", ""
-	switch wh := req.Webhook.(type) {
-	case string:
-		hook = wh
-	case map[string]any:
-		hook, _ = wh["url"].(string)
-		hookSecret, _ = wh["secret"].(string) // HMAC key — X-Webx-Signature
-	}
-	if prev := s.idempotentJob(r, "crawl"); prev != nil {
-		writeJSON(w, map[string]any{
-			"success": true, "id": prev.ID, "url": "/v2/crawl/" + prev.ID,
-			"warning": "idempotent replay — returning existing job",
-		})
-		return
-	}
-	params, _ := json.Marshal(map[string]any{
-		"url": req.URL, "limit": limit, "depth": req.MaxDepth,
-		"include_paths": req.IncludePaths, "exclude_paths": req.ExcludePaths,
-		"webhook_url": hook, "webhook_secret": hookSecret,
+	hook, hookSecret := webhookOf(req.Webhook)
+	job, replayed, ok := s.submitJob(w, r, jobSpec{
+		kind: "crawl", total: req.Limit, webhook: hook,
+		params: map[string]any{
+			"url": withScheme(req.URL), "limit": req.Limit, "depth": req.MaxDepth,
+			"include_paths": req.IncludePaths, "exclude_paths": req.ExcludePaths,
+			"webhook_url": hook, "webhook_secret": hookSecret,
+		},
 	})
-	job := &store.Job{ID: store.NewID(), Kind: "crawl", Total: limit, Params: injectIdem(params, r)}
-	if err := s.store.CreateJob(r.Context(), job); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if !ok {
 		return
 	}
-	writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": "/v2/crawl/" + job.ID})
+	statusURL := "/v2/crawl/" + job.ID
+	if replayed {
+		writeJSON(w, replayBody(job, statusURL))
+		return
+	}
+	writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": statusURL})
 }
 
 // v2Batch queues a batch scrape — {urls, ...options, webhook} → {id, url}.
+// Firecrawl v2 accepts scrape options at the top level or under
+// scrapeOptions; both are honoured.
 func (s *Server) v2Batch(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, "no job store configured")
+	if !s.needStore(w) {
 		return
 	}
 	var req struct {
-		URLs    []string         `json:"urls"`
-		Webhook any              `json:"webhook"`
-		Options *v2ScrapeOptions `json:"scrapeOptions"`
+		URLs          []string         `json:"urls"`
+		Webhook       any              `json:"webhook"`
+		ScrapeOptions *v2ScrapeOptions `json:"scrapeOptions"`
+		v2ScrapeOptions
 	}
-	// Firecrawl v2 puts scrape fields at top level too — tolerate both.
-	var raw map[string]any
-	body, _ := io.ReadAll(r.Body)
-	_ = json.Unmarshal(body, &raw)
-	if err := json.Unmarshal(body, &req); err != nil || len(req.URLs) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.URLs) == 0 {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {urls:[...]}")
 		return
 	}
@@ -553,91 +546,70 @@ func (s *Server) v2Batch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "max 200 urls per batch")
 		return
 	}
-	var kept []string
-	for _, u := range req.URLs {
-		if s.guard.CheckURL(u) == nil {
-			kept = append(kept, u)
-		}
-	}
-	if len(kept) == 0 {
+	if req.URLs = s.allowedTargets(r, req.URLs); len(req.URLs) == 0 {
 		writeErr(w, http.StatusForbidden, "all urls refused by target policy")
 		return
 	}
-	req.URLs = kept
-	hook, hookSecret := "", ""
-	switch wh := req.Webhook.(type) {
-	case string:
-		hook = wh
-	case map[string]any:
-		hook, _ = wh["url"].(string)
-		hookSecret, _ = wh["secret"].(string)
+	opts := &req.v2ScrapeOptions
+	if req.ScrapeOptions != nil {
+		opts = req.ScrapeOptions
 	}
-	if prev := s.idempotentJob(r, "batch"); prev != nil {
-		writeJSON(w, map[string]any{"success": true, "id": prev.ID, "url": "/v2/batch/scrape/" + prev.ID})
-		return
-	}
-	params, _ := json.Marshal(map[string]any{
-		"urls": req.URLs, "webhook_url": hook, "webhook_secret": hookSecret,
-		"options": map[string]any{
-			"render": raw["render"], "formats": raw["formats"],
+	hook, hookSecret := webhookOf(req.Webhook)
+	job, replayed, ok := s.submitJob(w, r, jobSpec{
+		kind: "batch", total: len(req.URLs), webhook: hook,
+		params: map[string]any{
+			"urls": req.URLs, "webhook_url": hook, "webhook_secret": hookSecret,
+			"options": opts.scrapeReq(),
 		},
 	})
-	job := &store.Job{ID: store.NewID(), Kind: "batch", Total: len(req.URLs), Params: injectIdem(params, r)}
-	if err := s.store.CreateJob(r.Context(), job); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if !ok {
+		return
+	}
+	statusURL := "/v2/batch/scrape/" + job.ID
+	if replayed {
+		writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": statusURL})
 		return
 	}
 	writeJSON(w, map[string]any{
-		"success": true, "id": job.ID,
-		"url": "/v2/batch/scrape/" + job.ID, "invalidURLs": []string{},
+		"success": true, "id": job.ID, "url": statusURL, "invalidURLs": []string{},
 	})
 }
 
 // v2JobStatus reports crawl/batch progress in Firecrawl's shape:
 // {status: scraping|completed|failed|cancelled, data:[{markdown,metadata}]}.
-// Pages paginate via ?limit=&offset= like the native status route.
+// Pages paginate via ?cursor= or ?limit=&offset= like the native status route.
 func (s *Server) v2JobStatus(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, "no job store configured")
+	job, ok := s.jobFor(w, r)
+	if !ok {
 		return
 	}
-	job, err := s.store.GetJob(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "job not found")
+	pages, q, ok := s.pagesFor(w, r, job)
+	if !ok {
 		return
 	}
-	limit, offset := pageParams(r, 500, 5000)
-	pages, _ := s.store.Pages(r.Context(), job.ID, limit, offset)
-	status := map[store.Status]string{
+	data := make([]map[string]any, 0, len(pages))
+	for _, p := range pages {
+		meta := map[string]any{"sourceURL": p.URL, "title": p.Title, "statusCode": 200}
+		var extra map[string]any
+		if json.Unmarshal(p.Meta, &extra) == nil {
+			for k, v := range extra {
+				meta[k] = v
+			}
+		}
+		data = append(data, map[string]any{"markdown": p.Body, "metadata": meta})
+	}
+	out := pageEnvelope(q, pages, len(pages))
+	out["success"] = true
+	out["status"] = map[store.Status]string{
 		store.Queued:    "scraping",
 		store.Running:   "scraping",
 		store.Completed: "completed",
 		store.Failed:    "failed",
 		store.Cancelled: "cancelled",
 	}[job.Status]
-	data := make([]map[string]any, 0, len(pages))
-	for _, p := range pages {
-		item := map[string]any{
-			"markdown": p.Body,
-			"metadata": map[string]any{
-				"sourceURL": p.URL, "title": p.Title, "statusCode": 200,
-			},
-		}
-		var meta map[string]any
-		if json.Unmarshal(p.Meta, &meta) == nil {
-			for k, v := range meta {
-				item["metadata"].(map[string]any)[k] = v
-			}
-		}
-		data = append(data, item)
-	}
-	out := map[string]any{
-		"success":   true,
-		"status":    status,
-		"total":     job.Total,
-		"completed": job.Done,
-		"data":      data,
-	}
+	out["total"] = job.Total
+	out["completed"] = job.Done
+	out["data"] = data
 	if job.Error != "" {
 		out["error"] = job.Error
 	}
@@ -659,49 +631,47 @@ func (s *Server) v2Extract(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {urls:[...]}")
 		return
 	}
-	for _, u := range req.URLs {
-		if err := s.guard.CheckURL(u); err != nil {
-			writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
-			return
-		}
+	if err := s.checkTargets(r.Context(), req.URLs); err != nil {
+		writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
+		return
 	}
 	results := make([]map[string]any, 0, len(req.URLs))
 	for _, u := range req.URLs {
-		item := map[string]any{"url": u}
-		if len(req.CSS) > 0 {
-			freq := fetch.FetchRequest{URL: u, WantHTML: true}
-			if req.ScrapeOptions != nil {
-				freq = req.ScrapeOptions.toFetchRequest()
-				freq.URL, freq.WantHTML = u, true
-			}
-			doc, err := fetchFn(r.Context(), freq)
-			if err != nil {
-				item["error"] = err.Error()
-				if c := fetch.ErrorCode(err); c != "" {
-					item["code"] = c
-				}
-			} else if data, err := fetch.ExtractCSS([]byte(doc.HTML), req.CSS); err != nil {
-				item["error"] = err.Error()
-			} else {
-				item["data"] = data
-			}
-		} else {
-			res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{
-				URL: u, Schema: req.Schema, Prompt: req.Prompt,
-			})
-			if err != nil {
-				item["error"] = err.Error()
-			} else {
-				item["data"] = res.Data
-			}
-		}
-		results = append(results, item)
+		results = append(results, s.v2ExtractOne(r, req.ScrapeOptions, u, req.Schema, req.CSS, req.Prompt))
 	}
 	data := map[string]any{"extractions": results}
 	if len(results) == 1 {
 		data = results[0] // single-url shape matches Firecrawl's flat data
 	}
 	writeJSON(w, map[string]any{"success": true, "data": data})
+}
+
+func (s *Server) v2ExtractOne(r *http.Request, opts *v2ScrapeOptions, u string,
+	schema, css map[string]any, prompt string) map[string]any {
+	item := map[string]any{"url": u}
+	if len(css) == 0 {
+		res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{URL: u, Schema: schema, Prompt: prompt})
+		if err != nil {
+			item["error"] = err.Error()
+		} else {
+			item["data"] = res.Data
+		}
+		return item
+	}
+	sr := opts.scrapeReq()
+	sr.URL, sr.Formats = u, append(sr.Formats, "html")
+	doc, err := fetchFn(r.Context(), sr.fetchRequest(""))
+	if err != nil {
+		item["error"] = err.Error()
+		if c := fetch.ErrorCode(err); c != "" {
+			item["code"] = c
+		}
+	} else if data, err := fetch.ExtractCSS([]byte(doc.HTML), css); err != nil {
+		item["error"] = err.Error()
+	} else {
+		item["data"] = data
+	}
+	return item
 }
 
 // v2Agent mirrors POST /v2/agent — {prompt, urls?, schema?, webhook?} → async
@@ -720,16 +690,9 @@ func (s *Server) v2Agent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {prompt}")
 		return
 	}
-	if s.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, "agent needs a job store")
-		return
-	}
 	areq := agentReq{
-		Goal:    req.Prompt,
-		Schema:  req.Schema,
-		URLs:    req.URLs,
-		Webhook: req.Webhook,
-		Async:   true,
+		Goal: req.Prompt, Schema: req.Schema, URLs: req.URLs,
+		Webhook: req.Webhook, Async: true,
 	}
 	if len(req.URLs) == 1 {
 		areq.URL = req.URLs[0] // single-site hint → discovery
@@ -737,16 +700,8 @@ func (s *Server) v2Agent(w http.ResponseWriter, r *http.Request) {
 	if req.MaxCredits > 0 && req.MaxCredits < 10 {
 		areq.Limit = req.MaxCredits // credits ≈ pages read
 	}
-	for _, u := range req.URLs {
-		if err := s.guard.CheckURL(u); err != nil {
-			writeErr(w, http.StatusForbidden, "target refused: "+err.Error())
-			return
-		}
-	}
-	params, _ := json.Marshal(areq)
-	job := &store.Job{ID: store.NewID(), Kind: "agent", Total: 1, Params: injectIdem(params, r)}
-	if err := s.store.CreateJob(r.Context(), job); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	job, _, ok := s.submitJob(w, r, jobSpec{kind: "agent", total: 1, params: areq, webhook: req.Webhook})
+	if !ok {
 		return
 	}
 	writeJSON(w, map[string]any{
@@ -757,25 +712,19 @@ func (s *Server) v2Agent(w http.ResponseWriter, r *http.Request) {
 // v2AgentStatus reports agent job progress in Firecrawl's shape:
 // {success, status: processing|completed|failed, data, expiresAt}.
 func (s *Server) v2AgentStatus(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, "no job store configured")
+	job, ok := s.jobFor(w, r)
+	if !ok {
 		return
 	}
-	job, err := s.store.GetJob(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "job not found")
-		return
-	}
-	status := map[store.Status]string{
-		store.Queued:    "processing",
-		store.Running:   "processing",
-		store.Completed: "completed",
-		store.Failed:    "failed",
-		store.Cancelled: "cancelled",
-	}[job.Status]
 	out := map[string]any{
-		"success":   true,
-		"status":    status,
+		"success": true,
+		"status": map[store.Status]string{
+			store.Queued:    "processing",
+			store.Running:   "processing",
+			store.Completed: "completed",
+			store.Failed:    "failed",
+			store.Cancelled: "cancelled",
+		}[job.Status],
 		"expiresAt": job.UpdatedAt.Add(24 * time.Hour).UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	if job.Result != "" {
