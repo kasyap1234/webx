@@ -89,7 +89,7 @@ func (p *Puller) Pull(ctx context.Context, spec Spec) (m *Manifest, updated bool
 		return nil, false, err
 	}
 	if path := p.Store.DBPath(entry.Ecosystem, entry.Lib, entry.Version); p.Store.Has(entry.Ecosystem, entry.Lib, entry.Version) {
-		if sum, _, err := fileSHA256(path); err == nil && sum == entry.SHA256 {
+		if sum, _, err := fileSHA256(path); err == nil && strings.EqualFold(sum, entry.SHA256) {
 			return &entry.Manifest, false, nil
 		}
 	}

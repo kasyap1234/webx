@@ -86,6 +86,32 @@ func readIfExists(dir, name string) (data []byte, ok bool, err error) {
 
 var exactVerRe = regexp.MustCompile(`^v?\d+(\.\d+)*([-+.][0-9A-Za-z.+-]*)?$`)
 
+// lowerBound picks the first comparator of spec that names a version the spec
+// can resolve to: strict upper bounds ("<3") and exclusions ("!=1.0") name
+// versions the spec rules out, so they are skipped. "" when none remains.
+func lowerBound(spec string) string {
+	var toks []string // comparators, with "">= 1.2" re-joined
+	fields := strings.Fields(strings.NewReplacer(",", " ").Replace(spec))
+	for n := 0; n < len(fields); n++ {
+		f := fields[n]
+		if f == "||" {
+			break
+		}
+		if strings.Trim(f, "^~<>=! ") == "" && n+1 < len(fields) {
+			n++
+			f += fields[n]
+		}
+		toks = append(toks, f)
+	}
+	for _, t := range toks {
+		if strings.HasPrefix(t, "!=") || strings.HasPrefix(t, "<") && !strings.HasPrefix(t, "<=") {
+			continue
+		}
+		return t
+	}
+	return ""
+}
+
 // minVersion reduces a version requirement ("^1.2.3", ">=2.0,<3", "~=1.4",
 // "==1.0") to its lowest concrete version. exact reports whether the spec
 // pinned precisely that version. Specs with no usable version ("*", "latest",
@@ -96,13 +122,7 @@ func minVersion(spec string) (ver string, exact bool) {
 		return "", false
 	}
 	pinned := strings.HasPrefix(spec, "==") || strings.HasPrefix(spec, "=") || exactVerRe.MatchString(spec)
-	first, _, _ := strings.Cut(spec, ",")
-	if f := strings.Fields(first); len(f) > 0 {
-		first = f[0]
-		if len(f) > 1 && strings.Trim(f[0], "^~<>=! ") == "" { // ">= 1.2"
-			first = f[1]
-		}
-	}
+	first := lowerBound(spec)
 	ver = strings.TrimLeft(first, "^~<>=!v ")
 	if ver == "" || ver[0] < '0' || ver[0] > '9' {
 		return "", false
