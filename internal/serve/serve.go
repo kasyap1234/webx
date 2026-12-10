@@ -151,7 +151,19 @@ func (s *Server) routeTable() []route {
 
 	// MCP streamable HTTP transport: the same tools as the stdio server,
 	// exposed for remote agents.
-	return append(t, route{"/mcp", mcp.StreamableHandler(s.opts.MCP)})
+	mo := s.opts.MCP
+	mo.Policy = s.guard.Policy()
+	mo.IndexFor = func(ctx context.Context) string {
+		owner := ""
+		if k, ok := ctx.Value(ctxKey{}).(*store.APIKey); ok {
+			owner = k.ID
+		}
+		if p, ok := indexPath(owner); ok {
+			return p
+		}
+		return index.PathFor("t-invalid") // never the owner's corpus
+	}
+	return append(t, route{"/mcp", mcp.StreamableHandler(mo)})
 }
 
 // Run serves addr with the full production lifecycle: job workers and the
