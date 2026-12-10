@@ -45,12 +45,11 @@ func ChunkMarkdown(md string) []Chunk {
 		}
 	}
 
-	inFence := false
+	var fence fenceTracker
 	for line := range linesOf(md) {
 		switch {
-		case isFenceLine(line):
-			inFence = !inFence
-		case !inFence:
+		case fence.step(line):
+		case !fence.in():
 			if m := mdHeadingRe.FindStringSubmatch(line); m != nil {
 				flush()
 				path = pushHeading(path, len(m[1]), m[2])

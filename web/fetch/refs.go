@@ -20,11 +20,60 @@ func linesOf(md string) iter.Seq[string] {
 	}
 }
 
-// isFenceLine reports whether line opens or closes a fenced code block
-// (``` or ~~~).
-func isFenceLine(line string) bool {
-	t := strings.TrimSpace(line)
-	return strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")
+// fenceTracker follows CommonMark fenced code blocks line by line, shared by
+// every markdown scanner so they agree on where code starts and ends: a
+// fence opens with 3+ backticks or tildes (a backtick opener's info string
+// may not contain a backtick) and closes only on a run of the same character
+// at least as long as the opener, with nothing after it but whitespace.
+// Leading indentation is tolerated so fences nested in list items count.
+type fenceTracker struct {
+	char byte // '`' or '~' while inside a fence
+	size int  // opener length; 0 when outside
+}
+
+// in reports whether the tracker is inside a fenced block.
+func (f *fenceTracker) in() bool { return f.size > 0 }
+
+// step consumes one line and reports whether it is a fence delimiter (the
+// opener or the closer). Lines inside the block that are not the closer
+// report false; consult in() to tell code from prose.
+func (f *fenceTracker) step(line string) bool {
+	t := strings.TrimLeft(line, " \t")
+	if t == "" || (t[0] != '`' && t[0] != '~') {
+		return false
+	}
+	c := t[0]
+	n := 0
+	for n < len(t) && t[n] == c {
+		n++
+	}
+	rest := t[n:]
+	if f.size > 0 {
+		if c == f.char && n >= f.size && strings.TrimSpace(rest) == "" {
+			f.char, f.size = 0, 0
+			return true
+		}
+		return false
+	}
+	if n < 3 || (c == '`' && strings.Contains(rest, "`")) {
+		return false
+	}
+	f.char, f.size = c, n
+	return true
+}
+
+// fenceFor returns a backtick fence longer than any backtick run in body.
+func fenceFor(body string) string {
+	longest, run := 0, 0
+	for i := 0; i < len(body); i++ {
+		if body[i] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", max(3, longest+1))
 }
 
 // writeLine appends line plus exactly one newline.
@@ -49,34 +98,59 @@ func stripDataURIs(md string) string {
 func stripHTMLComments(md string) string {
 	var b strings.Builder
 	b.Grow(len(md))
-	inFence, inComment := false, false
+	var fence fenceTracker
+	inComment := false
+	// An opener with no closer is literal text, not a comment that swallows
+	// the rest of the document: keep its raw text so it can be restored.
+	var pending strings.Builder // raw text from the open "<!--" onward
+	var openPrefix string       // output of the opener's line before "<!--"
+	mark := 0                   // b.Len() before the opener's line
 	for line := range linesOf(md) {
-		if isFenceLine(line) {
-			inFence = !inFence
-			writeLine(&b, line)
-			continue
-		}
-		if inFence {
-			writeLine(&b, line)
-			continue
-		}
-		for {
+		if fence.step(line) || fence.in() {
 			if inComment {
-				i := strings.Index(line, "-->")
+				writeLine(&pending, line)
+			}
+			writeLine(&b, line)
+			continue
+		}
+		lineMark := b.Len()
+		var out strings.Builder
+		for rest := line; ; {
+			if inComment {
+				i := strings.Index(rest, "-->")
 				if i < 0 {
-					line = ""
+					writeLine(&pending, rest)
 					break
 				}
-				line, inComment = line[i+3:], false
+				rest, inComment = rest[i+3:], false
+				pending.Reset()
 				continue
 			}
-			i := strings.Index(line, "<!--")
+			i := strings.Index(rest, "<!--")
 			if i < 0 {
+				out.WriteString(rest)
 				break
 			}
-			line, inComment = line[:i]+line[i+4:], true
+			out.WriteString(rest[:i])
+			inComment = true
+			pending.Reset()
+			openPrefix, mark = out.String(), lineMark
+			pending.WriteString(rest[i:])
+			pending.WriteByte('\n')
+			rest = rest[i+4:]
+			// The raw tail was recorded whole; the scan below only looks for "-->".
+			if j := strings.Index(rest, "-->"); j >= 0 {
+				rest, inComment = rest[j+3:], false
+				pending.Reset()
+			} else {
+				break
+			}
 		}
-		writeLine(&b, line)
+		writeLine(&b, out.String())
+	}
+	if inComment {
+		head := b.String()[:mark]
+		return strings.TrimRight(head+openPrefix+pending.String(), "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -101,16 +175,15 @@ var mdInlineLinkRe = regexp.MustCompile(`!?\[[^\]]*\]\([^)]*\)`)
 func stripLinkClusters(md string) string {
 	var b strings.Builder
 	b.Grow(len(md))
-	inFence := false
+	var fence fenceTracker
 	blanks := 0
 	for line := range linesOf(md) {
-		if isFenceLine(line) {
-			inFence = !inFence
+		if fence.step(line) {
 			blanks = 0
 			writeLine(&b, line)
 			continue
 		}
-		if inFence {
+		if fence.in() {
 			writeLine(&b, line)
 			continue
 		}
@@ -137,7 +210,8 @@ func stripLinkClusters(md string) string {
 // headings never qualify: leading -, *, digits, # are real structure.
 func isLinkSoup(line string) bool {
 	if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") ||
-		strings.HasPrefix(line, "#") || line[0] >= '0' && line[0] <= '9' {
+		strings.HasPrefix(line, "#") || strings.HasPrefix(line, "|") ||
+		line[0] >= '0' && line[0] <= '9' {
 		return false
 	}
 	links := mdInlineLinkRe.FindAllString(line, -1)
