@@ -249,7 +249,11 @@ var llmsLimit int
 func runLLMs(cmd *cobra.Command, args []string) error {
 	host := strings.TrimPrefix(strings.TrimPrefix(args[0], "https://"), "http://")
 	host = strings.TrimSuffix(host, "/")
-	idx, err := index.OpenWith(index.PathFor(iColl), index.OpenOptions{ReadOnly: true})
+	path := index.PathFor(iColl)
+	if !index.Exists(path) { // a read-only open cannot create the file
+		return fmt.Errorf("no pages for %s in the index — run webx index %s first", host, host)
+	}
+	idx, err := index.OpenWith(path, index.OpenOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
