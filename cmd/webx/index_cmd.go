@@ -57,6 +57,14 @@ func dbPath(explicit string) string {
 	return index.PathFor(iColl)
 }
 
+// closeAndFlush is the close for commands that Put pages: it embeds the queue
+// (bounded) first, since Index.Close itself never flushes.
+func closeAndFlush(idx *index.Index) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = idx.FlushAndClose(ctx)
+}
+
 func runIndex(cmd *cobra.Command, args []string) error {
 	dbPath := dbPath(iDB)
 	if iStatus || iFlush {
@@ -167,7 +175,7 @@ func runSimilar(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 
 	type simRow struct {
 		Score float64 `json:"score"`
@@ -241,7 +249,7 @@ var llmsLimit int
 func runLLMs(cmd *cobra.Command, args []string) error {
 	host := strings.TrimPrefix(strings.TrimPrefix(args[0], "https://"), "http://")
 	host = strings.TrimSuffix(host, "/")
-	idx, err := index.Open(index.PathFor(iColl))
+	idx, err := index.OpenWith(index.PathFor(iColl), index.OpenOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -350,7 +358,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 	old, err := idx.Get(cmd.Context(), args[0])
 	if err != nil {
 		return fmt.Errorf("no indexed version of %s (run webx index first)", args[0])
@@ -425,7 +433,7 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 	target := args[0]
 	out := cmd.OutOrStdout()
 

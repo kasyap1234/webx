@@ -40,6 +40,9 @@ func (i *Index) Put(ctx context.Context, p Page) error {
 	if p.URL == "" {
 		return fmt.Errorf("index: put: empty url")
 	}
+	if i.readOnly {
+		return ErrReadOnly
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -136,6 +139,7 @@ func (i *Index) commitBatch(batch []writeReq) {
 	for n, r := range batch {
 		var id int64
 		var oldHash string
+		existed := false
 		switch err := idHash.QueryRowContext(ctx, r.url).Scan(&id, &oldHash); {
 		case err == nil && oldHash == r.hash:
 			if _, errs[n] = touch.ExecContext(ctx, r.fetchedAt, r.etag, r.lastMod, id); errs[n] == nil && i.emb != nil {
@@ -149,11 +153,45 @@ func (i *Index) commitBatch(batch []writeReq) {
 		case err != nil && !errNoRows(err):
 			errs[n] = err
 			continue
+		default:
+			existed = err == nil
 		}
 		if err := upsert.QueryRowContext(ctx, r.url, r.title, r.headings, r.body,
 			r.fetchedAt, r.etag, r.lastMod, r.hash).Scan(&id); err != nil {
 			errs[n] = err
 			continue
+		}
+		if err == nil {
+			// Content changed: the old passages and vectors describe text
+			// that no longer exists, so drop them (and the stale ANN graph
+			// input) before the document is re-queued.
+			if _, derr := tx.ExecContext(ctx, `DELETE FROM chunks WHERE doc_id = ?`, id); derr != nil {
+				errs[n] = derr
+				continue
+			}
+			if _, derr := tx.ExecContext(ctx, `DELETE FROM embeddings WHERE doc_id = ?`, id); derr != nil {
+				errs[n] = derr
+				continue
+			}
+		}
+		if existed {
+			// Content changed: the old passages and vectors describe text
+			// that no longer exists, so drop them before the document is
+			// re-queued, and bump the generation so cached vector sets and
+			// the ANN graph are rebuilt.
+			if _, derr := tx.ExecContext(ctx, `DELETE FROM chunks WHERE doc_id = ?`, id); derr != nil {
+				errs[n] = derr
+				continue
+			}
+			if _, derr := tx.ExecContext(ctx, `DELETE FROM embeddings WHERE doc_id = ?`, id); derr != nil {
+				errs[n] = derr
+				continue
+			}
+			if _, derr := tx.ExecContext(ctx,
+				`UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'emb_gen'`); derr != nil {
+				errs[n] = derr
+				continue
+			}
 		}
 		if i.emb != nil {
 			if _, err := enqueue.ExecContext(ctx, id); err != nil {

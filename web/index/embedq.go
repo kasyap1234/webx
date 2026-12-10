@@ -26,7 +26,6 @@ const (
 	embedDocsPerRound  = 16 // documents claimed per worker round
 	embedBatchTexts    = 32 // inputs per /v1/embeddings request
 	embedScanInterval  = 20 * time.Second
-	closeEmbedGrace    = 15 * time.Second
 	maxEmbedBackoff    = time.Hour
 	embedChunkMaxBytes = 2000 // what the model sees per chunk
 	embedExcerptBytes  = 800  // what is stored for snippets
@@ -111,10 +110,24 @@ func (i *Index) embedWorker() {
 	}()
 	tick := time.NewTicker(embedScanInterval)
 	defer tick.Stop()
+	commitFails := 0
 	for {
 		for {
-			ok, failed := i.embedRound(ctx, false)
-			if ok+failed == 0 || ctx.Err() != nil {
+			ok, failed, cerr := i.embedRound(ctx, false)
+			if ctx.Err() != nil {
+				return
+			}
+			if cerr != nil {
+				// The database refused the round's commit (locked, disk
+				// full…): retrying immediately would spin, so back off.
+				commitFails++
+				if !sleep(ctx, queueBackoff(commitFails)) {
+					return
+				}
+				break
+			}
+			commitFails = 0
+			if ok+failed == 0 {
 				break
 			}
 		}
@@ -142,8 +155,8 @@ func (i *Index) Flush(ctx context.Context) error {
 		return err
 	}
 	for ctx.Err() == nil {
-		ok, failed := i.embedRound(ctx, true)
-		if ok+failed == 0 || ok == 0 {
+		ok, failed, cerr := i.embedRound(ctx, true)
+		if cerr != nil || ok+failed == 0 || ok == 0 {
 			break
 		}
 	}
@@ -204,14 +217,15 @@ type pendingText struct {
 
 // embedRound claims up to embedDocsPerRound due documents, embeds their
 // changed chunks in cross-document batches, and commits the outcome in one
-// transaction. It returns how many documents succeeded and how many failed.
-func (i *Index) embedRound(ctx context.Context, force bool) (ok, failed int) {
+// transaction. It returns how many documents succeeded and how many failed, plus the
+// error when the claim or the commit itself failed.
+func (i *Index) embedRound(ctx context.Context, force bool) (ok, failed int, commitErr error) {
 	i.eq.mu.Lock()
 	defer i.eq.mu.Unlock()
 
 	docs, err := i.claim(ctx, force)
 	if err != nil || len(docs) == 0 {
-		return 0, 0
+		return 0, 0, err
 	}
 	specs := make([][]chunkSpec, len(docs))
 	vecs := make([]map[int]storedVec, len(docs)) // spec idx -> vector (reused or fresh)
@@ -255,7 +269,7 @@ func (i *Index) embedRound(ctx context.Context, force bool) (ok, failed int) {
 		}
 	}
 	if err := i.commitEmbeds(ctx, docs, specs, vecs, failedDoc); err != nil {
-		return 0, len(docs)
+		return 0, len(docs), err
 	}
 	for _, e := range failedDoc {
 		if e != nil {
@@ -264,7 +278,7 @@ func (i *Index) embedRound(ctx context.Context, force bool) (ok, failed int) {
 			ok++
 		}
 	}
-	return ok, failed
+	return ok, failed, nil
 }
 
 // claim selects documents whose retry time has come (all of them when

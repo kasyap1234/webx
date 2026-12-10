@@ -21,6 +21,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 )
 
 // SchemaVersion is the PRAGMA user_version written by this package.
@@ -45,6 +46,26 @@ func dsn(path string) string {
 	}
 	q.Set("_txlock", "immediate")
 	return path + "?" + q.Encode()
+}
+
+// dsnReadOnly is the connection string for OpenOptions.ReadOnly. SQLite only
+// honors mode=ro in a "file:" URI; journal_mode and synchronous are omitted
+// because setting them can need a write, and query_only is belt and braces.
+func dsnReadOnly(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	u := url.URL{Scheme: "file", Path: abs}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	for _, p := range []string{
+		"busy_timeout(10000)", "query_only(1)",
+		"temp_store(MEMORY)", "cache_size(-16384)", "mmap_size(268435456)",
+	} {
+		q.Add("_pragma", p)
+	}
+	return u.String() + "?" + q.Encode()
 }
 
 const schemaV2 = `
