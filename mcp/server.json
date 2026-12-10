@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.kasyap1234/webx",
   "title": "webx — web toolkit for AI agents",
-  "description": "Self-hosted web search, read, crawl, extract and research for coding agents — metasearch fusion, FTS5 docs index, adaptive rendering. Six focused tools by default; 18 with WEBX_MCP_TOOLS=all.",
+  "description": "Self-hosted web search, read, crawl, extract and research for coding agents — metasearch fusion, FTS5 docs index, adaptive rendering. Seven focused tools by default (incl. versioned docs search); 19 with WEBX_MCP_TOOLS=all.",
   "version": "0.1.0",
   "repository": {
     "url": "https://github.com/kasyap1234/webx",
@@ -39,7 +39,7 @@
       "environmentVariables": [
         {
           "name": "WEBX_MCP_TOOLS",
-          "description": "Tool set to expose: \"default\" (6 agent-facing tools), \"all\" (adds the legacy tools) or a comma list such as \"search,read,batch\"",
+          "description": "Tool set to expose: \"default\" (7 agent-facing tools), \"all\" (adds the legacy tools) or a comma list such as \"search,read,batch\"",
           "isRequired": false,
           "default": "default"
         },

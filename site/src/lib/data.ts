@@ -74,8 +74,8 @@ export const CAPABILITIES: Capability[] = [
 	},
 	{
 		cmd: 'mcp',
-		desc: '17-tool mcp server, stdio + sse',
-		flag: '17 tools'
+		desc: 'mcp server — 7 focused tools, stdio + streamable http',
+		flag: '7 tools'
 	}
 ];
 
@@ -169,7 +169,7 @@ export const PRICE_COLS: PriceCol[] = [
 		price: '$0',
 		per: 'forever',
 		tagline: 'for the self-hoster',
-		features: ['all 29 commands', '3 api keys', 'community support', 'self-hosted'],
+		features: ['all 33 commands', '3 api keys', 'community support', 'self-hosted'],
 		cta: 'install',
 		href: REPO_URL
 	},

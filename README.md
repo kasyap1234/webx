@@ -83,7 +83,7 @@ args = ["mcp"]
 | `batch <file>` / `jobs` / `cancel` | Many URLs; async jobs (local or `--api`) |
 | `serve` / `mcp` | HTTP API / MCP server over stdio |
 | `eval` | Search-quality harness: dev set, `--bench` public QA sets, `--fit` weights, `--vs` competitors |
-| `init` / `doctor` / `version` / `skill` / `install` / `botkey` / `license` | Setup, health, build info, SKILL.md, render engines, Web Bot Auth key, license tooling |
+| `init` / `config` / `doctor` / `version` / `skill` / `install` / `botkey` / `license` | Setup, effective config (validated, secrets masked), health, build info, SKILL.md, render engines, Web Bot Auth key, license tooling |
 
 `--api` is honored by `scrape`, `search`, `crawl`, `batch`, `jobs`, `cancel` and `map`; every other command rejects it with exit code 2.
 

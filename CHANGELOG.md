@@ -10,6 +10,13 @@ pass, a faster fetch/index core, a current-spec MCP server, a CLI contract, and
 the versioned docs layer. Read **Breaking** before upgrading a deployment.
 
 ### Breaking
+- **Invalid configuration is now an error.** Every `WEBX_*` value is parsed
+  once at startup by `internal/config`; malformed bools, durations, URLs,
+  CIDRs, or counts below 1 exit with code 2 instead of silently falling back
+  to defaults. Unknown `WEBX_*` keys warn. `webx config` lists effective
+  values with secrets masked.
+- **Go client no longer reads `WEBX_API_KEY` implicitly.** `client.New` takes
+  the base URL only; set `c.APIKey` (the CLI does this for you).
 - **Index v1 to v2 migration.** On first open, an existing index is migrated in
   place (external-content FTS5, `UNIQUE(url)`, int8 vectors). The original is
   copied to `<index>.v1.bak` first. **Binaries older than this release cannot
