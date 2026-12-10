@@ -31,7 +31,7 @@ flat cost on your hardware.
 - **Search quality on general web queries.** Owned indexes beat metasearch
   fusion — our own eval measured 20.5% hit@10 on the free-provider corpus vs
   what a dedicated index delivers. If general-web recall is the product, pay
-  for an index. (webx's number rises with `WEBX_SEARXNG_URL`/`BRAVE_API_KEY`.)
+  for an index. (webx's number rises with `WEBX_SEARXNG_URL`/`WEBX_BRAVE_API_KEY`.)
 - **Latency.** No cold fetch — answers are pre-indexed.
 - **Zero ops, SLAs,** and answer-quality engineering you don't maintain.
 

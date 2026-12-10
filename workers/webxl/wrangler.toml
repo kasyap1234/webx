@@ -2,12 +2,25 @@ name = "webxl"
 main = "src/index.js"
 compatibility_date = "2026-10-06"
 
-# Retry dedup + mailbox spool (license JSONs when Resend isn't configured).
+# Mailbox spool: license JSONs when Resend isn't configured (30d TTL).
+# Binding renamed from SEEN — this namespace no longer holds dedup state.
 [[kv_namespaces]]
-binding = "SEEN"
+binding = "MAILBOX"
 id = "2035dbaac7b5417ab8747b436b73cd0d"
 
+# Idempotency ledger. KV is eventually consistent with no compare-and-set, so
+# dedup lives in D1 (PRIMARY KEY + INSERT OR IGNORE = atomic claim).
+# One-time setup (maintainer):
+#   wrangler d1 create webxl            # copy the printed database_id below
+#   wrangler d1 execute webxl --remote --file=schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "webxl"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
 # Non-secret config — provider product/price ids aren't sensitive.
+# ONLY ids listed here receive licenses; unmapped products are rejected.
+# Format: "id:tier[:days],id2:tier"  (tiers: pro, enterprise)
 # Secrets (wrangler secret put): WEBX_MAINTAINER_SEED, POLAR_WEBHOOK_SECRET,
 # STRIPE_WEBHOOK_SECRET, STRIPE_SECRET_KEY, RESEND_API_KEY, ADMIN_TOKEN.
 [vars]

@@ -11,7 +11,8 @@ shape so migration is trivial.
     print(doc["data"]["markdown"])
 """
 
-from .client import WebX, WebXError, Job
+from .client import WebX, Job
+from .errors import WebXError
 
 __all__ = ["WebX", "WebXError", "Job"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

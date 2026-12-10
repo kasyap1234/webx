@@ -4,8 +4,12 @@ Zero-dependency Python client for any [webx](https://github.com/kasyap1234/webx)
 (`webx serve` locally, `webxd` in production, or a hosted deployment).
 
 ```bash
-pip install webx-sdk
+pip install webx-sdk          # once published to PyPI
+pip install ./sdk/python      # from a checkout of this repo (works today)
 ```
+
+Config falls back to the environment: `WEBX_API_URL` (or `WEBX_URL`) and
+`WEBX_API_KEY`, so `WebX()` is enough in a configured shell.
 
 ```python
 from webx_sdk import WebX
@@ -42,6 +46,21 @@ wx.schedule("nightly docs crawl", "0 3 * * *", "crawl",
             {"url": "https://docs.example.com", "limit": 50},
             webhook_url="https://me.example/hook")
 ```
+
+```python
+# reader + stored snapshots return text, not JSON
+md = wx.read("https://example.com")
+md = wx.pages_md("https://example.com")
+
+# live crawl progress (SSE)
+job = wx.crawl("https://docs.example.com", wait=False)
+for ev in job.events():
+    print(ev["completed"], "/", ev["total"])
+```
+
+Requests time out after `timeout` seconds (default 120) and retry 429/5xx and
+connection errors `max_retries` times (default 2) with jittered exponential
+backoff, honoring `Retry-After`.
 
 Errors raise `WebXError` with `.status`, `.code` (`payment_required`,
 `quota_exceeded`, `concurrency_limit`, …), and `.payment` metadata for

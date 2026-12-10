@@ -42,3 +42,12 @@ disagreements, or issues in upstream providers themselves.
   speaks plain HTTP.
 - Jobs/webhook URLs are user-controlled — `WEBX_BLOCK_PRIVATE` applies there
   too, but treat webhook targets as egress.
+
+## Deployment hardening
+
+The published images run as a non-root user (UID 65532). `docker-compose.yml`
+binds host ports to `127.0.0.1` by default; set `WEBX_BIND=0.0.0.0` only
+together with `WEBX_API_KEY`. The browserless CDP port is never published and
+is token-protected (`BROWSERLESS_TOKEN`). License fulfilment (`webxl`) only
+issues licenses for fully paid orders whose product is mapped to a tier;
+anything else is logged and rejected.

@@ -1,6 +1,6 @@
 {
   "name": "webx-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "JavaScript/TypeScript SDK for webx — the open-source web toolkit for AI agents (scrape, crawl, search, extract)",
   "type": "module",
   "main": "src/index.js",
@@ -13,6 +13,7 @@
     }
   },
   "files": ["src", "README.md"],
+  "scripts": { "test": "node --test test/" },
   "engines": { "node": ">=18" },
   "license": "MIT",
   "keywords": ["scraping", "crawling", "agents", "llm", "markdown", "search", "firecrawl-alternative"],

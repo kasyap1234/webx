@@ -3,6 +3,7 @@
 	import Hero from '$lib/components/Hero.svelte';
 	import Benchmarks from '$lib/components/Benchmarks.svelte';
 	import Capabilities from '$lib/components/Capabilities.svelte';
+	import Install from '$lib/components/Install.svelte';
 	import Pipeline from '$lib/components/Pipeline.svelte';
 	import Compat from '$lib/components/Compat.svelte';
 	import Pricing from '$lib/components/Pricing.svelte';
@@ -21,6 +22,7 @@
 <Nav />
 <main id="main">
 	<Hero />
+	<Install />
 	<Benchmarks />
 	<Capabilities />
 	<Pipeline />
