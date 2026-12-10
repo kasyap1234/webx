@@ -1,25 +1,54 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.kasyap1234/webx",
   "title": "webx — web toolkit for AI agents",
-  "description": "Self-hosted web search, scrape, crawl, index, extract, and research — 17 tools over metasearch fusion, FTS5 indexing, and adaptive rendering. Firecrawl/Exa-compatible.",
+  "description": "Self-hosted web search, read, crawl, extract and research for coding agents — metasearch fusion, FTS5 docs index, adaptive rendering. Six focused tools by default; 18 with WEBX_MCP_TOOLS=all.",
   "version": "0.1.0",
   "repository": {
     "url": "https://github.com/kasyap1234/webx",
     "source": "github"
   },
   "websiteUrl": "https://webx-5sp.pages.dev",
-  "license": "MIT",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/kasyap1234/webx",
-      "version": "latest",
+      "identifier": "ghcr.io/kasyap1234/webx:0.1.0",
       "transport": {
         "type": "stdio"
       },
-      "runtimeArguments": ["run", "--rm", "-i", "ghcr.io/kasyap1234/webx:latest", "mcp"],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "valueHint": "mcp",
+          "value": "mcp"
+        }
+      ],
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "{webx_data}:/root/.webx",
+          "variables": {
+            "webx_data": {
+              "description": "Absolute host path for webx state (docs index, config.toml, cookie jars), e.g. /home/you/.webx — mounted at ~/.webx in the container",
+              "isRequired": true
+            }
+          }
+        }
+      ],
       "environmentVariables": [
+        {
+          "name": "WEBX_MCP_TOOLS",
+          "description": "Tool set to expose: \"default\" (6 agent-facing tools), \"all\" (adds the legacy tools) or a comma list such as \"search,read,batch\"",
+          "isRequired": false,
+          "default": "default"
+        },
+        {
+          "name": "WEBX_INDEX_DB",
+          "description": "Docs index location inside the container; keep under the mounted state directory so it persists",
+          "isRequired": false,
+          "default": "/root/.webx/index.db"
+        },
         {
           "name": "WEBX_SEARXNG_URL",
           "description": "SearXNG instance(s), comma-separated",
@@ -27,7 +56,7 @@
         },
         {
           "name": "WEBX_BRAVE_API_KEY",
-          "description": "Enables Brave search provider",
+          "description": "Enables the Brave search provider",
           "isRequired": false,
           "isSecret": true
         },
