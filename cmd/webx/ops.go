@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/kasyap1234/webx/client"
+	"github.com/kasyap1234/webx/internal/boot"
 	"github.com/kasyap1234/webx/internal/license"
 	"github.com/kasyap1234/webx/internal/mcp"
 	"github.com/kasyap1234/webx/internal/serve"
@@ -34,7 +35,7 @@ var mcpCmd = &cobra.Command{
 		// Serve blocks reading stdin, which a signal can't interrupt — race it
 		// against the context so ^C / SIGTERM exits promptly.
 		done := make(chan error, 1)
-		go func() { done <- mcp.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout()) }()
+		go func() { done <- mcp.Serve(cmd.Context(), boot.MCPOptions(cfg), cmd.InOrStdin(), cmd.OutOrStdout()) }()
 		select {
 		case err := <-done:
 			return err
@@ -325,7 +326,7 @@ func runLicense(cmd *cobra.Command, args []string) error {
 
 	case "install":
 		// Customer-side: verify the signed file, then park it at the
-		// well-known path LoadEnv reads — serve/webxd pick it up with
+		// well-known path license.Resolve falls back to — serve/webxd pick it up with
 		// no env config. `-` reads stdin (paste from the purchase email).
 		if len(args) < 2 {
 			return fmt.Errorf("usage: webx license install <file|->")
@@ -359,7 +360,7 @@ func runLicense(cmd *cobra.Command, args []string) error {
 		return nil
 
 	case "status":
-		l, err := license.LoadEnv()
+		l, err := license.Resolve(cfg.Security.License)
 		if err != nil {
 			return err
 		}
@@ -647,5 +648,5 @@ func runServe(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.ErrOrStderr(), "webx listening on %s\n", serveAddr)
 	// cmd.Context() is cancelled on SIGINT/SIGTERM; Run then drains requests,
 	// requeues in-flight jobs and flushes webhooks and the ledger.
-	return serve.New(st).Run(cmd.Context(), serveAddr, serveWorkers)
+	return serve.New(st, boot.ServeOptions(cfg)).Run(cmd.Context(), serveAddr, serveWorkers)
 }

@@ -102,7 +102,7 @@ func runCrawl(cmd *cobra.Command, args []string) error {
 	}
 	var embedder func(context.Context, string) ([]float32, error)
 	if cSemantic {
-		embedder = index.EmbedderFromEnv()
+		embedder = index.Embedder()
 		if embedder == nil {
 			return fmt.Errorf("--semantic needs WEBX_EMBED_MODEL (+optional WEBX_EMBED_BASE/KEY)")
 		}

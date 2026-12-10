@@ -24,25 +24,30 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"time"
 
+	"github.com/kasyap1234/webx/internal/config"
 	"github.com/kasyap1234/webx/internal/fulfill"
 )
 
 func main() {
+	c, err := config.Load(config.OSEnv)
+	if err != nil {
+		log.Fatalf("invalid configuration:\n%v", err)
+	}
+	f := c.Fulfill
 	cfg := &fulfill.Config{
-		SigningKeyPath: os.Getenv("WEBX_MAINTAINER_KEY"),
-		PolarSecret:    os.Getenv("POLAR_WEBHOOK_SECRET"),
-		StripeSecret:   os.Getenv("STRIPE_WEBHOOK_SECRET"),
-		StripeAPIKey:   os.Getenv("STRIPE_SECRET_KEY"),
-		ResendKey:      os.Getenv("RESEND_API_KEY"),
-		From:           os.Getenv("LICENSE_FROM"),
-		MailboxDir:     os.Getenv("MAILBOX_DIR"),
+		SigningKeyPath: f.MaintainerKey,
+		PolarSecret:    f.PolarSecret,
+		StripeSecret:   f.StripeSecret,
+		StripeAPIKey:   f.StripeAPIKey,
+		ResendKey:      f.ResendKey,
+		From:           f.From,
+		MailboxDir:     f.MailboxDir,
 	}
 	// provider→tier maps share one product-id keyed table
-	cfg.Products = fulfill.ParseProductMap(os.Getenv("POLAR_TIERS"))
-	for k, v := range fulfill.ParseProductMap(os.Getenv("STRIPE_TIERS")) {
+	cfg.Products = fulfill.ParseProductMap(f.PolarTiers)
+	for k, v := range fulfill.ParseProductMap(f.StripeTiers) {
 		cfg.Products[k] = v
 	}
 
@@ -98,10 +103,7 @@ func main() {
 		fulfillOrder(w, cfg, o)
 	})
 
-	addr := ":8090"
-	if a := os.Getenv("ADDR"); a != "" {
-		addr = a
-	}
+	addr := f.Addr
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,

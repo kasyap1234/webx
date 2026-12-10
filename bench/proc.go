@@ -58,7 +58,7 @@ func startServe(ctx context.Context, bin, workDir string, workers int, blockPriv
 	cmd := exec.Command(bin, "serve", "--addr", addr,
 		"--jobs-db", filepath.Join(workDir, fmt.Sprintf("jobs-%d.db", port)),
 		"--workers", fmt.Sprint(workers))
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(cmd.Environ(),
 		"HOME="+workDir, // isolate ~/.webx (cache, index, sessions) from the user's real one
 		"WEBX_INDEX_DB="+filepath.Join(workDir, fmt.Sprintf("index-%d.db", port)),
 		// The default per-IP limiter (240 req/min) would 429 a single load

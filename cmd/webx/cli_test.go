@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kasyap1234/webx/internal/config"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -164,7 +166,9 @@ func TestAPIGuard(t *testing.T) {
 		t.Errorf("version with --api → %d", code)
 	}
 	// env default only: warns, clears, never silently remote
-	t.Setenv("WEBX_API_URL", "http://127.0.0.1:1")
+	prev := cfg.Server.APIURL
+	cfg.Server.APIURL = "http://127.0.0.1:1"
+	t.Cleanup(func() { cfg.Server.APIURL = prev })
 	apiURL = ""
 	rootCmd.PersistentFlags().Lookup("api").Changed = false
 	var errb bytes.Buffer
@@ -226,64 +230,84 @@ func TestOnExitHookRuns(t *testing.T) {
 
 // ── config file ──────────────────────────────────────────────────────────
 
-func TestParseConfig(t *testing.T) {
-	got, err := parseConfig(strings.NewReader(`
-# comment
-[ignored-section]
-llm_base = "http://localhost:11434/v1"   # trailing
-WEBX_PROXY = http://p:8080
-index_db = "~/idx.db"
-mcp_tools = 'all'
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	home, _ := os.UserHomeDir()
-	for k, v := range map[string]string{
-		"WEBX_LLM_BASE": "http://localhost:11434/v1", "WEBX_PROXY": "http://p:8080",
-		"WEBX_INDEX_DB": filepath.Join(home, "idx.db"), "WEBX_MCP_TOOLS": "all",
-	} {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
-		}
-	}
-	if _, err := parseConfig(strings.NewReader("garbage line")); err == nil {
-		t.Error("malformed line must be reported")
-	}
-}
-
 func TestConfigEnvWinsOverFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte("proxy = \"from-file\"\nsearxng_url = \"file-searx\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("proxy = \"http://from-file:1\"\nsearxng_url = \"http://file-searx:8888\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WEBX_CONFIG", path)
-	t.Setenv("WEBX_PROXY", "from-env")
-	os.Unsetenv("WEBX_SEARXNG_URL")
-	t.Cleanup(func() { os.Unsetenv("WEBX_SEARXNG_URL") })
-	loadConfigEnv(&bytes.Buffer{})
-	if os.Getenv("WEBX_PROXY") != "from-env" {
-		t.Error("environment must win over the file")
+	t.Setenv("WEBX_PROXY", "http://from-env:1")
+	t.Setenv("WEBX_SEARXNG_URL", "")
+	if err := loadConfig(nil, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
 	}
-	if os.Getenv("WEBX_SEARXNG_URL") != "file-searx" {
-		t.Error("file value must fill unset variables")
+	if cfg.Fetch.Proxy != "http://from-env:1" {
+		t.Errorf("environment must win over the file, got %q", cfg.Fetch.Proxy)
 	}
-}
-
-func TestConfigOnlySetsWebxKeys(t *testing.T) {
-	// keys are always namespaced: `path = x` becomes WEBX_PATH, never PATH
-	got, _ := parseConfig(strings.NewReader("path = /evil"))
-	if _, ok := got["PATH"]; ok || got["WEBX_PATH"] != "/evil" {
-		t.Fatalf("got %v", got)
+	if len(cfg.Search.SearxngURLs) != 1 || cfg.Search.SearxngURLs[0] != "http://file-searx:8888" {
+		t.Errorf("file value must fill unset variables, got %v", cfg.Search.SearxngURLs)
 	}
 }
 
 func TestMissingConfigIsSilent(t *testing.T) {
 	t.Setenv("WEBX_CONFIG", filepath.Join(t.TempDir(), "absent.toml"))
 	var warn bytes.Buffer
-	loadConfigEnv(&warn)
+	if err := loadConfig(nil, &warn); err != nil {
+		t.Fatal(err)
+	}
 	if warn.Len() != 0 {
 		t.Fatalf("absent config warned: %q", warn.String())
+	}
+}
+
+func TestInvalidConfigExitsUsage(t *testing.T) {
+	t.Setenv("WEBX_BLOCK_PRIVATE", "maybe")
+	t.Setenv("WEBX_RATE_RPM", "-3")
+	code, _, errs := runCLI(t, "scrape", "https://example.com")
+	if code != exitUsage {
+		t.Fatalf("exit %d, want %d", code, exitUsage)
+	}
+	for _, want := range []string{"invalid configuration", "WEBX_BLOCK_PRIVATE", "WEBX_RATE_RPM"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr misses %q: %s", want, errs)
+		}
+	}
+}
+
+func TestInvalidConfigDoesNotBlockRepairCommands(t *testing.T) {
+	t.Setenv("WEBX_LLM_TIMEOUT", "soon")
+	if code, _, errs := runCLI(t, "config"); code != exitOK || !strings.Contains(errs, "WEBX_LLM_TIMEOUT") {
+		t.Fatalf("config with a bad value: exit %d, stderr %q", code, errs)
+	}
+}
+
+func TestUnknownEnvKeyWarns(t *testing.T) {
+	t.Setenv("WEBX_LLM_BASEE", "http://x")
+	code, _, errs := runCLI(t, "config")
+	if code != exitOK || !strings.Contains(errs, "WEBX_LLM_BASEE") {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+}
+
+func TestConfigCommandRedactsSecrets(t *testing.T) {
+	t.Setenv("WEBX_LLM_KEY", "sk-supersecret")
+	t.Setenv("WEBX_BRAVE_API_KEY", "brave-supersecret")
+	t.Setenv("WEBX_LLM_MODEL", "my-model")
+	code, out, errs := runCLI(t, "config")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if strings.Contains(out, "supersecret") {
+		t.Fatalf("secret leaked:\n%s", out)
+	}
+	for _, want := range []string{"WEBX_LLM_KEY", "********", "my-model"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output misses %q:\n%s", want, out)
+		}
+	}
+	code, out, _ = runCLI(t, "config", "-f", "json")
+	if code != exitOK || strings.Contains(out, "supersecret") || !strings.Contains(out, `"Name": "WEBX_LLM_KEY"`) {
+		t.Fatalf("json output: exit %d\n%s", code, out)
 	}
 }
 
@@ -303,8 +327,24 @@ func TestWriteDefaultConfig(t *testing.T) {
 		t.Fatalf("--force: %v", err)
 	}
 	// the template itself must parse cleanly (all keys commented out)
-	if vals, err := parseConfig(strings.NewReader(defaultConfig)); err != nil || len(vals) != 0 {
+	if vals, err := config.ParseFile(strings.NewReader(defaultConfig)); err != nil || len(vals) != 0 {
 		t.Fatalf("default template parse: %v %v", vals, err)
+	}
+	// ...and uncommenting every example must yield only registered, valid keys.
+	live := regexp.MustCompile(`(?m)^# ([a-z_]+ = )`).ReplaceAllString(defaultConfig, "$1")
+	vals, err := config.ParseFile(strings.NewReader(live))
+	if err != nil || len(vals) == 0 {
+		t.Fatalf("uncommented template: %v %v", vals, err)
+	}
+	var names []string
+	for k := range vals {
+		names = append(names, k)
+	}
+	if unknown := config.Unknown(names); len(unknown) != 0 {
+		t.Errorf("template documents unregistered keys: %v", unknown)
+	}
+	if _, err := config.Load(config.Layer(func(string) string { return "" }, vals)); err != nil {
+		t.Errorf("template example values do not validate: %v", err)
 	}
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
 		t.Errorf("config may hold keys, mode = %v", st.Mode().Perm())
