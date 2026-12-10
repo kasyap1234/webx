@@ -298,5 +298,6 @@ func IndexFromCC(ctx context.Context, domain string, opts IndexOptions, logf fun
 		}(rec)
 	}
 	wg.Wait()
+	finishEmbeds(idx, logf) // Close no longer flushes
 	return &stats, nil
 }

@@ -47,8 +47,8 @@ const (
 // Search queries installed packs (bm25, fused with embedding cosine when the
 // pack carries vectors and an embed model is configured) and returns the best
 // matching passages across them within the token budget. Packs are queried
-// concurrently; per-pack ranks merge by reciprocal-rank fusion since bm25
-// scores don't compare across corpora.
+// concurrently; per-pack scores are normalized to the pack's best hit before
+// merging, since raw bm25 does not compare across corpora.
 func (s Store) Search(ctx context.Context, opt SearchOptions) ([]Result, error) {
 	if opt.K <= 0 {
 		opt.K = defaultK
@@ -77,13 +77,43 @@ func (s Store) Search(ctx context.Context, opt SearchOptions) ([]Result, error) 
 	}
 	var all []Result
 	for _, rs := range per {
-		for rank := range rs {
-			rs[rank].Score = 1 / (rrfK + float64(rank) + 1)
-		}
+		normalizeScores(rs)
 		all = append(all, rs...)
 	}
-	sort.SliceStable(all, func(a, b int) bool { return all[a].Score > all[b].Score })
+	sort.SliceStable(all, func(a, b int) bool {
+		x, y := all[a], all[b]
+		switch {
+		case x.Score != y.Score:
+			return x.Score > y.Score
+		case x.Lib != y.Lib:
+			return x.Lib < y.Lib
+		case x.Version != y.Version:
+			return x.Version < y.Version
+		case x.Ecosystem != y.Ecosystem:
+			return x.Ecosystem < y.Ecosystem
+		}
+		return x.URL < y.URL
+	})
 	return withinBudget(all, opt.K, opt.MaxTokens), nil
+}
+
+// normalizeScores rescales one pack's engine scores (best-first) so its top
+// hit is 1.0 and the rest keep their relative strength, which makes packs
+// comparable: a pack whose runner-up is nearly as good as its best is not
+// ranked behind another pack's weak first hit. Without usable scores it falls
+// back to a reciprocal-rank decay.
+func normalizeScores(rs []Result) {
+	top := 0.0
+	for _, r := range rs {
+		top = max(top, r.Score)
+	}
+	for n := range rs {
+		if top > 0 {
+			rs[n].Score = max(rs[n].Score, 0) / top
+		} else {
+			rs[n].Score = 1 / (rrfK + float64(n) + 1)
+		}
+	}
 }
 
 // selectPacks filters installed packs; without an explicit version only the
@@ -123,7 +153,7 @@ func libAlias(full, short string) bool {
 }
 
 func (s Store) searchPack(ctx context.Context, m Manifest, opt SearchOptions) ([]Result, error) {
-	idx, err := index.Open(s.DBPath(m.Ecosystem, m.Lib, m.Version))
+	idx, err := index.OpenWith(s.DBPath(m.Ecosystem, m.Lib, m.Version), index.OpenOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +184,7 @@ func (s Store) searchPack(ctx context.Context, m Manifest, opt SearchOptions) ([
 		c.HeadingPath = cleanBreadcrumb(c.HeadingPath)
 		out = append(out, Result{
 			Lib: m.Lib, Version: m.Version, Ecosystem: m.Ecosystem, URL: h.URL, Title: page.Title,
-			HeadingPath: c.HeadingPath, Text: c.Text, EstTokens: c.EstTokens,
+			HeadingPath: c.HeadingPath, Text: c.Text, EstTokens: c.EstTokens, Score: h.Score,
 		})
 	}
 	return out, nil

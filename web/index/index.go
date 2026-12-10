@@ -22,6 +22,18 @@ import (
 // ErrClosed is returned by writes issued after Close.
 var ErrClosed = errors.New("index: closed")
 
+// ErrReadOnly is returned by writes on an index opened read-only.
+var ErrReadOnly = errors.New("index: opened read-only")
+
+// OpenOptions tunes OpenWith.
+type OpenOptions struct {
+	// ReadOnly opens the file with SQLite mode=ro: a missing file is an
+	// error (nothing is created), no schema migration runs, and every write
+	// fails. Readers (search, query, doctor) use it so merely looking at an
+	// index can never change its bytes.
+	ReadOnly bool
+}
+
 // Index is a SQLite FTS5-backed page index. It is safe for concurrent use:
 // reads run on the connection pool, writes are funnelled through a single
 // group-committing writer goroutine, embeddings through an async queue.
@@ -29,6 +41,8 @@ type Index struct {
 	db   *sql.DB
 	path string
 	emb  *embedder // nil unless WEBX_EMBED_MODEL is set
+
+	readOnly bool // opened with OpenOptions.ReadOnly: no schema work, no writes
 
 	// Prepared once, reused for the life of the Index.
 	qEmbGen, qGet, qLastFetched, qIDHash, qUpsert, qTouch, qEnqueue, qEnqueueMissing *sql.Stmt
@@ -93,20 +107,42 @@ func PathFor(collection string) string {
 }
 
 // Open opens or creates the index at path, migrating a v1 file in place.
+// Close never flushes the embedding queue; indexing paths call FlushAndClose.
 func Open(path string) (*Index, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+	return OpenWith(path, OpenOptions{})
+}
+
+// OpenWith is Open with options; see OpenOptions.
+func OpenWith(path string, opt OpenOptions) (*Index, error) {
+	if !opt.ReadOnly {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	conn := dsn(path)
+	if opt.ReadOnly {
+		conn = dsnReadOnly(path)
+	}
+	db, err := sql.Open("sqlite", conn)
 	if err != nil {
 		return nil, err
 	}
 	ctx := context.Background()
-	if err := initSchema(ctx, db, path); err != nil {
+	if opt.ReadOnly {
+		var ver int
+		if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("open read-only: %w", err)
+		}
+		if ver < SchemaVersion {
+			db.Close()
+			return nil, fmt.Errorf("open read-only: %s needs migration (open it for writing once)", path)
+		}
+	} else if err := initSchema(ctx, db, path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
-	idx := &Index{db: db, path: path, emb: newEmbedder(), writeCh: make(chan writeReq, 256)}
+	idx := &Index{db: db, path: path, readOnly: opt.ReadOnly, emb: newEmbedder(), writeCh: make(chan writeReq, 256)}
 	idx.eq.init()
 	if err := idx.prepare(ctx); err != nil {
 		db.Close()
@@ -143,9 +179,11 @@ func (i *Index) prepare(ctx context.Context) (err error) {
 	return err
 }
 
-// Close drains pending writes, gives the embedding queue a bounded grace
-// period to finish (anything left stays recorded in embed_queue and is
-// retried on a later run), then closes the database.
+// Close drains pending writes, cancels the embedding worker (anything still
+// queued stays recorded in embed_queue and is retried by a later indexing
+// run) and closes the database. It never flushes the embedding queue or
+// otherwise writes, so it is safe on files that must stay byte-identical (docs
+// packs) and returns promptly even when the embedding endpoint is down.
 func (i *Index) Close() error {
 	i.mu.Lock()
 	if i.closed {
@@ -157,18 +195,25 @@ func (i *Index) Close() error {
 	i.mu.Unlock()
 	i.writerWG.Wait()
 
-	if i.emb != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), closeEmbedGrace)
-		_ = i.Flush(ctx)
-		cancel()
-		i.stopEmbedWorker()
-	}
+	i.stopEmbedWorker()
 	for _, s := range []*sql.Stmt{i.qEmbGen, i.qGet, i.qLastFetched, i.qIDHash, i.qUpsert, i.qTouch, i.qEnqueue, i.qEnqueueMissing} {
 		if s != nil {
 			s.Close()
 		}
 	}
 	return i.db.Close()
+}
+
+// FlushAndClose embeds whatever is queued (bounded by
+// ctx), then closes. It is for indexing/build paths only; the flush error, if
+// any, is returned alongside a still-completed Close (queued documents stay
+// recorded for retry).
+func (i *Index) FlushAndClose(ctx context.Context) error {
+	ferr := i.Flush(ctx)
+	if cerr := i.Close(); ferr == nil {
+		ferr = cerr
+	}
+	return ferr
 }
 
 // ListHost returns up to limit pages under host, ordered by URL — the raw

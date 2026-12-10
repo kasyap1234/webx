@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -93,12 +94,29 @@ func DefaultDir() string {
 // CacheDir is where registry lookups and the remote index are cached.
 func (s Store) CacheDir() string { return filepath.Join(s.Dir, ".cache") }
 
-var pathSafe = strings.NewReplacer("/", "__", `\`, "__", ":", "_")
+var (
+	// pathSafe is the plain flattening, used when it is unambiguous.
+	pathSafe = strings.NewReplacer("/", "__", `\`, "%5C", ":", "%3A")
+	// pathEscaped additionally escapes "_" and "%" so a literal underscore
+	// can never be mistaken for a flattened separator.
+	pathEscaped = strings.NewReplacer("%", "%25", "_", "%5F", "/", "__", `\`, "%5C", ":", "%3A")
+	// pathAmbiguous matches names where "_" could collide with the "__" that
+	// stands for "/": literal "__", underscores touching a separator, or a
+	// literal "%" (which the escape forms below use).
+	pathAmbiguous = regexp.MustCompile(`__|%|_[/\\]|[/\\]_`)
+)
 
 // safeName flattens a lib name into one path element ("@types/node" ->
-// "@types__node"); ".." can never survive because "/" is gone and a lone
-// dot-prefixed name is rejected by validate.
-func safeName(lib string) string { return pathSafe.Replace(lib) }
+// "@types__node"). It is injective: names that the plain flattening would
+// confuse (a/b vs a__b) take an escaped form that no plain name can produce.
+// ".." can never survive because "/" is gone and a dot-prefixed name is
+// rejected by validate.
+func safeName(lib string) string {
+	if pathAmbiguous.MatchString(lib) {
+		return pathEscaped.Replace(lib)
+	}
+	return pathSafe.Replace(lib)
+}
 
 func (s Store) base(eco, lib, ver string) string {
 	return filepath.Join(s.Dir, eco, safeName(lib), safeName(ver))

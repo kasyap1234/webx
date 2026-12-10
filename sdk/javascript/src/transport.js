@@ -3,12 +3,16 @@ import { WebXError, errorFromResponse } from "./errors.js";
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const MAX_RETRY_AFTER_MS = 60_000;
 
-/** Retry-After → ms (delta-seconds or HTTP-date), or null. */
+/** Retry-After → ms (delta-seconds or HTTP-date), or null if absent or malformed. */
 export function parseRetryAfter(value, now = Date.now()) {
-  if (!value) return null;
-  const secs = Number(value);
-  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
-  const at = Date.parse(value);
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (!v) return null;
+  if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(v)) return Math.max(0, Number(v) * 1000);
+  if (!/[A-Za-z]{3}/.test(v)) return null; // HTTP dates always name the month
+  // HTTP dates are GMT; read a zone-less date as UTC, not local time.
+  const zoned = /(?:GMT|UTC|Z|[+-]\d{2}:?\d{2})$/i.test(v);
+  const at = Date.parse(zoned ? v : `${v} UTC`);
   return Number.isNaN(at) ? null : Math.max(0, at - now);
 }
 

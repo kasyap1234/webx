@@ -22,12 +22,12 @@ type indexStatus struct {
 	EmbedError    string `json:"embed_last_error,omitempty"`
 }
 
-// readIndexStatus opens the index at path (migrating a v1 file as a side
-// effect, like every other command) and summarizes it. With flush it first
-// drains the embed queue and rebuilds the ANN graph.
+// readIndexStatus summarizes the index at path. With flush it opens for
+// writing, first draining the embed queue and rebuilding the ANN graph;
+// otherwise it opens read-only and changes nothing.
 func readIndexStatus(ctx context.Context, path string, flush bool) (indexStatus, error) {
 	st := indexStatus{Path: path}
-	idx, err := index.Open(path)
+	idx, err := index.OpenWith(path, index.OpenOptions{ReadOnly: !flush})
 	if err != nil {
 		return st, err
 	}

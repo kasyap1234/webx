@@ -36,7 +36,7 @@ func (s Store) Export(dir string) (*RemoteIndex, error) {
 	}
 	for _, m := range packs {
 		sum, _, err := fileSHA256(s.DBPath(m.Ecosystem, m.Lib, m.Version))
-		if err != nil || sum != m.SHA256 {
+		if err != nil || !strings.EqualFold(sum, m.SHA256) {
 			continue // a damaged pack must never be published
 		}
 		entry := IndexEntry{Manifest: m, File: AssetName(m.Ecosystem, m.Lib, m.Version)}

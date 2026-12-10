@@ -157,6 +157,13 @@ test("helpers: parseRetryAfter and backoffMs", () => {
   assert.equal(parseRetryAfter("2"), 2000);
   assert.equal(parseRetryAfter(null), null);
   assert.equal(parseRetryAfter(new Date(10_000).toUTCString(), 4_000), 6000);
+  for (const bad of ["soon", "", "   ", "NaN", "Infinity", "12abc", "1.2.3"]) {
+    assert.equal(parseRetryAfter(bad), null, bad);
+  }
+  assert.equal(parseRetryAfter(" 3 "), 3000);
+  assert.equal(parseRetryAfter("-3"), 0);
+  // A zone-less date is UTC, whatever the local zone.
+  assert.equal(parseRetryAfter("Thu, 01 Jan 1970 00:00:10", 4_000), 6000);
   assert.equal(backoffMs(3, { base: 100, cap: 500 }, () => 1), 500);
   assert.equal(backoffMs(0, { base: 100, cap: 500 }, () => 0.5), 50);
 });
