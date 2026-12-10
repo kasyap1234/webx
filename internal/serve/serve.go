@@ -78,70 +78,86 @@ func New(st store.Store) *Server {
 	return s
 }
 
+// route is one entry of the server's route table: the single source of
+// truth for registration and for the OpenAPI drift test.
+type route struct {
+	Pattern string // net/http ServeMux pattern: "[METHOD ]/path/{param}"
+	Handler http.Handler
+}
+
 func (s *Server) routes() {
-	m := s.Mux
-	m.HandleFunc("GET /health", s.health)
-	m.HandleFunc("GET /ready", s.ready)
-	m.HandleFunc("GET /metrics", s.metricsHandler)
-	m.HandleFunc("GET /version", s.version)
-	m.HandleFunc("GET /license", s.licenseInfo)
-	m.HandleFunc("POST /scrape", s.scrape)
-	m.HandleFunc("POST /search", s.search)
-	m.HandleFunc("POST /answer", s.answer)
-	m.HandleFunc("POST /map", s.mapURLs)
-	m.HandleFunc("POST /extract", s.extract)
-	m.HandleFunc("POST /research", s.research)
-	m.HandleFunc("POST /verify", s.verify)
-	m.HandleFunc("POST /similar", s.similar)
-	m.HandleFunc("POST /wayback", s.wayback)
-	m.HandleFunc("GET /openapi.json", s.openapi)
-	m.HandleFunc("GET /doctor", s.doctor)
+	for _, rt := range s.routeTable() {
+		s.Mux.Handle(rt.Pattern, rt.Handler)
+	}
+}
+
+// routeTable lists every route the server serves.
+func (s *Server) routeTable() []route {
+	var t []route
+	add := func(pattern string, h http.HandlerFunc) { t = append(t, route{pattern, h}) }
+
+	add("GET /health", s.health)
+	add("GET /ready", s.ready)
+	add("GET /metrics", s.metricsHandler)
+	add("GET /version", s.version)
+	add("GET /license", s.licenseInfo)
+	add("POST /scrape", s.scrape)
+	add("POST /search", s.search)
+	add("POST /answer", s.answer)
+	add("POST /map", s.mapURLs)
+	add("POST /extract", s.extract)
+	add("POST /research", s.research)
+	add("POST /verify", s.verify)
+	add("POST /similar", s.similar)
+	add("POST /wayback", s.wayback)
+	add("GET /openapi.json", s.openapi)
+	add("GET /doctor", s.doctor)
 	// Jina-style reader — the zero-setup front door: curl /r/<url> → markdown.
 	// {url...} matches /r/ too (empty remainder prints usage).
-	m.HandleFunc("GET /r/{url...}", s.reader)
-	m.HandleFunc("GET /pages/md", s.pageMD)
+	add("GET /r/{url...}", s.reader)
+	add("GET /pages/md", s.pageMD)
 
 	// Firecrawl compat: v2 paths, aliased under /v1 so both generations of
 	// SDKs work against a self-hosted webx.
 	for _, v := range []string{"/v2", "/v1"} {
-		m.HandleFunc("POST "+v+"/scrape", s.v2Scrape)
-		m.HandleFunc("POST "+v+"/search", s.v2Search)
-		m.HandleFunc("POST "+v+"/map", s.v2Map)
-		m.HandleFunc("POST "+v+"/crawl", s.v2Crawl)
-		m.HandleFunc("GET "+v+"/crawl/{id}", s.v2JobStatus)
-		m.HandleFunc("POST "+v+"/batch/scrape", s.v2Batch)
-		m.HandleFunc("GET "+v+"/batch/scrape/{id}", s.v2JobStatus)
-		m.HandleFunc("POST "+v+"/extract", s.v2Extract)
-		m.HandleFunc("POST "+v+"/agent", s.v2Agent)
-		m.HandleFunc("GET "+v+"/agent/{id}", s.v2AgentStatus)
+		add("POST "+v+"/scrape", s.v2Scrape)
+		add("POST "+v+"/search", s.v2Search)
+		add("POST "+v+"/map", s.v2Map)
+		add("POST "+v+"/crawl", s.v2Crawl)
+		add("GET "+v+"/crawl/{id}", s.v2JobStatus)
+		add("POST "+v+"/batch/scrape", s.v2Batch)
+		add("GET "+v+"/batch/scrape/{id}", s.v2JobStatus)
+		add("POST "+v+"/extract", s.v2Extract)
+		add("POST "+v+"/agent", s.v2Agent)
+		add("GET "+v+"/agent/{id}", s.v2AgentStatus)
 	}
 
 	// native async jobs
-	m.HandleFunc("POST /crawl", s.crawlStart)
-	m.HandleFunc("GET /crawl/{id}", s.crawlStatus)
-	m.HandleFunc("GET /crawl/{id}/events", s.jobEvents)
-	m.HandleFunc("GET /crawl/{id}/errors", s.jobErrors)
-	m.HandleFunc("POST /crawl/{id}/retry", s.jobRetry)
-	m.HandleFunc("POST /crawl/{id}/cancel", s.jobCancel)
-	m.HandleFunc("POST /agent", s.agent)
-	m.HandleFunc("POST /batch/scrape", s.batchStart)
-	m.HandleFunc("GET /jobs", s.jobs)
+	add("POST /crawl", s.crawlStart)
+	add("GET /crawl/{id}", s.crawlStatus)
+	add("GET /crawl/{id}/events", s.jobEvents)
+	add("GET /crawl/{id}/errors", s.jobErrors)
+	add("POST /crawl/{id}/retry", s.jobRetry)
+	add("POST /crawl/{id}/cancel", s.jobCancel)
+	add("POST /agent", s.agent)
+	add("POST /batch/scrape", s.batchStart)
+	add("GET /jobs", s.jobs)
 
 	// tenancy + billing substrate
-	m.HandleFunc("POST /keys", s.keysCreate)
-	m.HandleFunc("GET /keys", s.keysList)
-	m.HandleFunc("PATCH /keys/{id}", s.keysPatch)
-	m.HandleFunc("DELETE /keys/{id}", s.keysDelete)
-	m.HandleFunc("GET /usage", s.usage)
-	m.HandleFunc("GET /audit", s.audit)
-	m.HandleFunc("POST /schedules", s.schedulesCreate)
-	m.HandleFunc("GET /schedules", s.schedulesList)
-	m.HandleFunc("PATCH /schedules/{id}", s.schedulesPatch)
-	m.HandleFunc("DELETE /schedules/{id}", s.schedulesDelete)
+	add("POST /keys", s.keysCreate)
+	add("GET /keys", s.keysList)
+	add("PATCH /keys/{id}", s.keysPatch)
+	add("DELETE /keys/{id}", s.keysDelete)
+	add("GET /usage", s.usage)
+	add("GET /audit", s.audit)
+	add("POST /schedules", s.schedulesCreate)
+	add("GET /schedules", s.schedulesList)
+	add("PATCH /schedules/{id}", s.schedulesPatch)
+	add("DELETE /schedules/{id}", s.schedulesDelete)
 
-	// MCP streamable HTTP transport — same tools as `webx mcp` over stdio,
-	// exposed for remote agents (claude mcp add --transport http).
-	m.Handle("/mcp", mcp.StreamableHandler())
+	// MCP streamable HTTP transport: the same tools as the stdio server,
+	// exposed for remote agents.
+	return append(t, route{"/mcp", mcp.StreamableHandler()})
 }
 
 // Run serves addr with the full production lifecycle: job workers and the

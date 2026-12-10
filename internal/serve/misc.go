@@ -148,9 +148,10 @@ func (s *Server) research(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"success": true, "id": job.ID, "url": "/crawl/" + job.ID})
 		return
 	}
-	rep, err := research.RunWith(r.Context(), p.Query,
-		research.Options{MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema},
-		research.Deps{Fetch: s.fetch}, nil)
+	rep, err := research.Run(r.Context(), p.Query, research.Options{
+		MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema,
+		Policy: s.guard.Policy(),
+	}, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -168,7 +169,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {claim}")
 		return
 	}
-	v, err := research.Verify(r.Context(), p.Claim, p.MaxSources, nil)
+	v, err := research.VerifyWith(r.Context(), p.Claim, p.MaxSources, s.guard.Policy(), nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -272,7 +273,7 @@ func (s *Server) similar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "couldn't distill a signature from "+p.URL)
 		return
 	}
-	resp := searchFn(r.Context(), search.Request{Query: terms, Num: limit + 4})
+	resp := s.searchWeb(r.Context(), search.Request{Query: terms, Num: limit + 4})
 	self := strings.TrimSuffix(strings.TrimPrefix(
 		strings.TrimPrefix(strings.TrimPrefix(page.URL, "https://"), "http://"), "www."), "/")
 	out := make([]search.Result, 0, limit)

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/search"
 )
 
 // checkTarget reports whether rawURL may be fetched. It is the only place
@@ -26,6 +27,13 @@ func (s *Server) checkTarget(_ context.Context, rawURL string) error {
 func (s *Server) fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.Document, error) {
 	req.Policy = s.guard.Policy()
 	return fetchFn(ctx, req)
+}
+
+// searchWeb is the only way the server queries providers; like fetch it stamps
+// the policy, which guards the pages search fetches itself (scrape, subpages).
+func (s *Server) searchWeb(ctx context.Context, req search.Request) *search.Response {
+	req.Policy = s.guard.Policy()
+	return searchFn(ctx, req)
 }
 
 // checkTargets vets every URL, returning the first refusal.

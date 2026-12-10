@@ -393,7 +393,7 @@ func (s *Server) v2Search(w http.ResponseWriter, r *http.Request) {
 	if sreq.Answer && !sreq.Scrape {
 		sreq.Scrape, sreq.HighlightsOnly = true, true
 	}
-	resp := searchFn(r.Context(), sreq)
+	resp := s.searchWeb(r.Context(), sreq)
 	data := map[string]any{"web": []map[string]any{}}
 	for i, res := range resp.Results {
 		item := map[string]any{

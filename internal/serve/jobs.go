@@ -38,9 +38,10 @@ func (s *Server) runResearchJob(run *jobRun) {
 		run.fail("bad params: need query")
 		return
 	}
-	rep, err := research.RunWith(run.ctx, p.Query, research.Options{
+	rep, err := research.Run(run.ctx, p.Query, research.Options{
 		MaxSources: p.MaxSources, SubQueries: p.SubQueries, Schema: p.OutputSchema,
-	}, research.Deps{Fetch: s.fetch}, nil)
+		Policy: s.guard.Policy(),
+	}, nil)
 	if err != nil {
 		run.fail(err.Error())
 		return
@@ -343,7 +344,7 @@ func (s *Server) rawCandidates(ctx context.Context, req agentReq, limit int, exp
 		}
 		return c, nil
 	}
-	resp := searchFn(ctx, search.Request{Query: req.Goal, Num: limit * 2})
+	resp := s.searchWeb(ctx, search.Request{Query: req.Goal, Num: limit * 2})
 	c := make([]string, 0, limit*2)
 	for _, r := range resp.Results {
 		c = append(c, r.URL)
