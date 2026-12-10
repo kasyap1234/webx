@@ -55,6 +55,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			ss.notification(&req) // inline: cancels must land before later reads
 			continue
 		}
+		if req.Method == "initialize" { // cheap and order-sensitive: negotiate before reading on
+			out.write(s.handle(ctx, &req, ss, notify))
+			continue
+		}
 		// Register inline too, so a cancel arriving right behind the request
 		// always finds it.
 		rctx, inf, done := ss.begin(ctx, req.ID)
