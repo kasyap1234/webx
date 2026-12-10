@@ -2,8 +2,8 @@
 // Ed25519 signing key and turns provider webhooks into delivered licenses.
 //
 //	Polar.sh checkout → POST /webhooks/polar  (order.paid → license → email)
-//	Stripe checkout   → POST /webhooks/stripe (checkout.session.completed /
-//	                    invoice.payment_succeeded → license → email)
+//	Stripe checkout   → POST /webhooks/stripe (checkout.session.completed when paid /
+//	                    async_payment_succeeded / invoice.payment_succeeded → license → email)
 //
 // Env:
 //
@@ -20,11 +20,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/kasyap1234/webx/internal/fulfill"
@@ -89,20 +89,11 @@ func main() {
 			http.Error(w, "signature: "+err.Error(), http.StatusForbidden)
 			return
 		}
-		// invoice.payment_succeeded carries price ids inline
-		if o, err := fulfill.StripeInvoice(body); err == nil && o != nil {
-			fulfillOrder(w, cfg, o)
-			return
-		}
-		o, sessionID, err := fulfill.StripeSession(body)
+		o, err := cfg.StripeOrder(body)
 		if err != nil {
-			http.Error(w, "payload: "+err.Error(), 400)
+			log.Printf("stripe order: %v", err)
+			http.Error(w, "upstream", http.StatusBadGateway) // transient → Stripe retries
 			return
-		}
-		if o != nil && o.ProductID == "" && o.Tier == "" {
-			if pid, err := cfg.StripeSessionPrice(sessionID); err == nil {
-				o.ProductID = pid
-			}
 		}
 		fulfillOrder(w, cfg, o)
 	})
@@ -126,12 +117,19 @@ func fulfillOrder(w http.ResponseWriter, cfg *fulfill.Config, o *fulfill.Order) 
 		return
 	}
 	id, err := cfg.Fulfill(o)
-	if err != nil {
-		log.Printf("fulfill %s: %v", o.Email, err)
-		http.Error(w, "fulfill", 500) // provider retries with backoff
+	switch {
+	case errors.Is(err, fulfill.ErrUnmappedProduct):
+		// Config gap, not a transient fault: retries can't help and we must
+		// not guess a tier. Ack, no license; the maintainer fixes *_TIERS.
+		log.Printf("REJECTED %s (%s): %v", o.EventID, o.Email, err)
+		w.WriteHeader(http.StatusOK)
+		return
+	case err != nil:
+		log.Printf("fulfill %s: %v", o.EventID, err)
+		http.Error(w, "fulfill", http.StatusInternalServerError) // provider retries with backoff
 		return
 	}
-	log.Printf("license %s → %s (%s)", id, o.Email, strings.TrimPrefix(o.EventID, "polar:"))
+	log.Printf("license %s → %s (%s)", id, o.Email, o.EventID)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"license": id})
+	_ = json.NewEncoder(w).Encode(map[string]string{"license": id})
 }
