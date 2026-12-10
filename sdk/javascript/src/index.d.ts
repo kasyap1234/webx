@@ -1,9 +1,32 @@
 // Type definitions for webx-sdk
 
 export interface WebXOptions {
+  /** Default: env WEBX_API_URL, then WEBX_URL, then http://localhost:8080. */
   baseUrl?: string;
+  /** Default: env WEBX_API_KEY. */
   apiKey?: string;
+  /** Per-attempt timeout in ms (default 120000; 0 disables). */
   timeout?: number;
+  /** Extra attempts on 429/5xx/network errors (default 2). Retry-After honored. */
+  maxRetries?: number;
+  /** Backoff base (default 500) and cap (default 8000) in ms; full jitter. */
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+}
+
+/** Accepted by every call — aborts that request. */
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+export interface JobEvent {
+  id: string;
+  status: string;
+  kind?: string;
+  completed: number;
+  total: number;
+  has_pages?: boolean;
+  error?: string;
 }
 
 export interface ScrapeOptions {
@@ -206,9 +229,11 @@ export declare class Job {
   data: Array<Record<string, unknown>>;
   /** research/extract/agent payloads — populated on completion. */
   result?: unknown;
+  events(opts?: CallOptions): AsyncGenerator<JobEvent>;
   poll(opts?: {
     interval?: number;
     timeout?: number;
+    signal?: AbortSignal;
     onTick?: (status: string, done: number, total: number) => void;
   }): Promise<Job>;
   errors(): Promise<ApiResponse>;
@@ -217,7 +242,13 @@ export declare class Job {
 
 export declare class WebX {
   constructor(opts?: WebXOptions);
-  scrape(url: string, opts?: ScrapeOptions): Promise<ApiResponse<Document>>;
+  /** Markdown for any page via GET /r/{url}. */
+  read(url: string, opts?: CallOptions & { headers?: Record<string, string> }): Promise<string>;
+  /** Stored markdown snapshot via GET /pages/md. */
+  pagesMd(url: string, opts?: CallOptions): Promise<string>;
+  /** Live job progress over SSE; ends when the job is terminal. */
+  crawlEvents(jobId: string, opts?: CallOptions): AsyncGenerator<JobEvent>;
+  scrape(url: string, opts?: ScrapeOptions & CallOptions): Promise<ApiResponse<Document>>;
   search(query: string, opts?: SearchOptions): Promise<ApiResponse>;
   answer(query: string, opts?: AnswerOptions): Promise<AnswerResponse>;
   map(url: string, opts?: { limit?: number }): Promise<ApiResponse>;
