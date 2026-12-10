@@ -1,0 +1,61 @@
+# Libraries to publish as prebuilt doc packs. One spec per line:
+#   <eco>:<lib>[@<version>]     eco = go | npm | pypi | crates
+# No version = latest at build time. Lines starting with # are ignored.
+
+# npm
+npm:react
+npm:react-dom
+npm:next
+npm:vue
+npm:svelte
+npm:tailwindcss
+npm:typescript
+npm:vite
+npm:vitest
+npm:express
+npm:zod
+npm:@tanstack/react-query
+npm:prisma
+npm:drizzle-orm
+npm:axios
+npm:zustand
+npm:hono
+npm:playwright
+
+# pypi
+pypi:fastapi
+pypi:django
+pypi:flask
+pypi:pydantic
+pypi:numpy
+pypi:pandas
+pypi:sqlalchemy
+pypi:pytest
+pypi:httpx
+pypi:requests
+pypi:click
+pypi:rich
+pypi:uvicorn
+pypi:celery
+pypi:python@3.13
+
+# crates
+crates:serde
+crates:tokio
+crates:clap
+crates:anyhow
+crates:thiserror
+crates:axum
+crates:reqwest
+crates:regex
+crates:tracing
+
+# go
+go:github.com/spf13/cobra
+go:github.com/gin-gonic/gin
+go:github.com/stretchr/testify
+go:github.com/go-chi/chi/v5
+go:gorm.io/gorm
+go:github.com/google/uuid
+go:google.golang.org/grpc
+go:golang.org/x/sync

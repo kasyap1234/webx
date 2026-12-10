@@ -1,0 +1,1 @@
+{"name":"a","dependencies":{"react":"^18.2.0","@scope/pkg":"~1.0.0","local":"file:../local","wild":"*"},"devDependencies":{"vitest":">=1.0.0 <2"}}

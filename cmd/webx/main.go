@@ -225,7 +225,7 @@ func init() {
 	rootCmd.AddCommand(versionCmd, initCmd, scrapeCmd, searchCmd, indexCmd, queryCmd, mapCmd, askCmd,
 		mcpCmd, evalCmd, doctorCmd, seedCmd, crawlCmd, extractCmd, diffCmd, serveCmd,
 		jobsCmd, cancelCmd, batchCmd, researchCmd, similarCmd, watchCmd, verifyCmd, skillCmd, llmsCmd,
-		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd)
+		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd, newDocsCmd())
 	// Errors print `Error: <msg>` only — a 38-flag usage dump after every
 	// failed fetch is noise for the agents this tool is built for.
 	for _, c := range rootCmd.Commands() {

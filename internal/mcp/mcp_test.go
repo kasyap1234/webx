@@ -199,11 +199,11 @@ func toolNames(s *Server) []string {
 
 func TestToolSelection(t *testing.T) {
 	def := toolNames(testServer("", stubDeps()))
-	want := []string{"webx_search", "webx_read", "webx_crawl", "webx_extract", "webx_research", "webx_query"}
+	want := []string{"webx_search", "webx_read", "webx_crawl", "webx_extract", "webx_research", "webx_query", "webx_docs"}
 	if strings.Join(sorted(def), ",") != strings.Join(sorted(want), ",") {
 		t.Fatalf("default tools = %v", def)
 	}
-	if all := toolNames(testServer("all", stubDeps())); len(all) != 18 {
+	if all := toolNames(testServer("all", stubDeps())); len(all) != 19 {
 		t.Fatalf("all = %d tools: %v", len(all), all)
 	}
 	got := toolNames(testServer("scrape, webx_batch,default", stubDeps()))

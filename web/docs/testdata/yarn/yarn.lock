@@ -1,0 +1,8 @@
+# yarn lockfile v1
+
+"@babel/core@^7.0.0":
+  version "7.24.9"
+  resolved "https://x"
+
+lodash@^4.17.0, lodash@^4.17.21:
+  version "4.17.21"

@@ -1,0 +1,60 @@
+name: docpacks
+
+# Builds prebuilt documentation packs (`webx docs pull <lib>`) for the
+# libraries in scripts/docpacks/libs.txt and publishes them, plus an
+# index.json carrying each pack's sha256, to the `docpacks` release.
+on:
+  workflow_dispatch:
+    inputs:
+      page_limit:
+        description: Max pages per pack
+        default: "500"
+  schedule:
+    - cron: "17 3 * * 1" # weekly, Monday 03:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docpacks
+  cancel-in-progress: false # never interrupt a publish
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write # create the release and upload assets
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: docpacks
+      PAGE_LIMIT: ${{ inputs.page_limit || '500' }}
+      # Optional: with an embedding model configured, packs ship int8 vectors.
+      WEBX_EMBED_MODEL: ${{ vars.WEBX_EMBED_MODEL }}
+      WEBX_EMBED_BASE: ${{ vars.WEBX_EMBED_BASE }}
+      WEBX_EMBED_KEY: ${{ secrets.WEBX_EMBED_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with: { go-version-file: go.mod }
+
+      - name: Ensure the docpacks release exists
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --title "Documentation packs" --latest=false \
+              --notes "Prebuilt packs for \`webx docs pull\`. Rebuilt weekly by the docpacks workflow."
+
+      - name: Fetch the current index (so older versions stay listed)
+        run: |
+          mkdir -p dist/docpacks
+          gh release download "$TAG" --pattern index.json --dir dist/docpacks || true
+
+      - name: Build packs
+        run: scripts/docpacks/build.sh scripts/docpacks/libs.txt dist/docpacks
+
+      - name: Upload packs, then the index
+        run: |
+          # Assets first, index last: a reader never sees an index that
+          # points at a pack that isn't there yet.
+          find dist/docpacks -name '*.db' -print0 | xargs -0 -n20 gh release upload "$TAG" --clobber
+          gh release upload "$TAG" dist/docpacks/index.json --clobber
