@@ -61,8 +61,8 @@ func startLLMSProbe(ctx context.Context, client *http.Client, u *url.URL) (colle
 	}
 }
 
-// probeLLMSTxt GETs origin/llms.txt. definitive is false on transport
-// errors, which must not be cached as "absent".
+// probeLLMSTxt GETs origin/llms.txt. Only 200, 404 and 410 are definitive;
+// transport errors and every other status must not be cached as "absent".
 func probeLLMSTxt(ctx context.Context, client *http.Client, origin string) (found, definitive bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/llms.txt", nil)
 	if err != nil {
@@ -75,10 +75,15 @@ func probeLLMSTxt(ctx context.Context, client *http.Client, origin string) (foun
 		return false, false
 	}
 	defer drainClose(resp.Body)
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return !isSoft404(resp), true
+	case http.StatusNotFound, http.StatusGone:
 		return false, true
 	}
-	return !isSoft404(resp), true
+	// 403/429/5xx/3xx say nothing durable about the file: a rate limit or a
+	// blip must not read as "absent" for the whole cache lifetime.
+	return false, false
 }
 
 // isSoft404 detects a 200 that is really an HTML error/landing page: SPAs
