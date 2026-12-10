@@ -35,6 +35,7 @@ linters:
         - G204  # exec with variable — browser/ffmpeg launchers take configured paths
         - G107  # http request with variable URL — fetching arbitrary URLs is the product
         - G115  # integer conversions — noisy, bounded in practice
+        - G706  # log-injection taint — log values here are our own config/ids
   exclusions:
     generated: lax
     presets:
