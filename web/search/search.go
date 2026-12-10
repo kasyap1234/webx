@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 // Request configures a metasearch query.
@@ -38,7 +39,10 @@ type Request struct {
 	Render         bool      // render every result page via Chrome when scraping
 	AutoRender     bool      // escalate to Chrome only on detected JS-shells
 	Semantic       bool      // index provider: fuse FTS5 with embedding cosine (needs WEBX_EMBED_MODEL)
-	Fresh          bool      // bypass the fused-result cache — still writes, so it freshens
+	// Policy, when non-nil, vets every URL the inline scrape / subpage paths
+	// fetch (and Chrome subresources). nil = no guard.
+	Policy *netguard.Policy
+	Fresh  bool // bypass the fused-result cache — still writes, so it freshens
 	// Depth tunes the latency/quality tradeoff — Tavily search_depth /
 	// Exa type parity: "fast" trims the provider set to the lowest-latency
 	// sources, "advanced" adds the slower opt-in providers and scrapes

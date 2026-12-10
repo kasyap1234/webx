@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
 )
 
 // SchemaVersion is the PRAGMA user_version written by this package.
@@ -126,13 +127,16 @@ END;
 // directly, v1 files are migrated in one transaction. Idempotent and safe
 // against concurrent openers (the transaction takes the write lock first and
 // re-reads user_version inside it).
-func initSchema(ctx context.Context, db *sql.DB) error {
+func initSchema(ctx context.Context, db *sql.DB, path string) error {
 	var ver int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
 		return err
 	}
 	if ver >= SchemaVersion {
 		return nil
+	}
+	if err := backupV1(ctx, db, path); err != nil {
+		return err
 	}
 	tx, err := db.BeginTx(ctx, nil) // _txlock=immediate: write lock now
 	if err != nil {
@@ -159,7 +163,38 @@ func initSchema(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-func hasTable(ctx context.Context, tx *sql.Tx, name string) bool {
+// queryRower is the QueryRowContext surface shared by *sql.DB and *sql.Tx.
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// backupV1 snapshots a v1 file to <path>.v1.bak before the destructive
+// migration (which drops the v1 tables). VACUUM INTO refuses to run inside a
+// transaction, so this happens first. An existing backup is kept — a re-run
+// after a failed migration must not overwrite the pristine copy. The
+// snapshot goes to a temp name and is renamed so a crash never leaves a
+// truncated .bak that would pass the exists check.
+func backupV1(ctx context.Context, db *sql.DB, path string) error {
+	if !hasTable(ctx, db, "pages") {
+		return nil // fresh file, nothing to lose
+	}
+	bak := path + ".v1.bak"
+	if _, err := os.Stat(bak); err == nil {
+		return nil
+	}
+	tmp := bak + ".tmp"
+	_ = os.Remove(tmp) // VACUUM INTO needs a non-existent target
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		return fmt.Errorf("backup v1 index: %w", err)
+	}
+	if err := os.Rename(tmp, bak); err != nil {
+		return fmt.Errorf("backup v1 index: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "webx: migrating index to v2; v1 backup written to %s\n", bak)
+	return nil
+}
+
+func hasTable(ctx context.Context, tx queryRower, name string) bool {
 	var n int
 	_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n)
 	return n > 0

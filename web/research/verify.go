@@ -12,6 +12,7 @@ import (
 
 	"github.com/kasyap1234/webx/web/fetch"
 	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/netguard"
 	"github.com/kasyap1234/webx/web/search"
 )
 
@@ -29,12 +30,18 @@ type Verdict struct {
 // the top hits → LLM judgment. No LLM → verdict "unavailable" with sources
 // still returned (the evidence-gathering half works regardless).
 func Verify(ctx context.Context, claim string, maxSources int, logf func(string, ...any)) (*Verdict, error) {
+	return VerifyWith(ctx, claim, maxSources, nil, logf)
+}
+
+// VerifyWith is Verify with an optional SSRF policy applied to every source
+// fetch (nil = no guard).
+func VerifyWith(ctx context.Context, claim string, maxSources int, policy *netguard.Policy, logf func(string, ...any)) (*Verdict, error) {
 	if maxSources <= 0 {
 		maxSources = 4
 	}
 	v := &Verdict{Claim: claim, Verdict: "unavailable"}
 
-	resp := search.Search(ctx, search.Request{Query: claim, Num: maxSources * 2})
+	resp := search.Search(ctx, search.Request{Query: claim, Num: maxSources * 2, Policy: policy})
 	if len(resp.Results) == 0 {
 		return nil, fmt.Errorf("verify: no sources found for %q", claim)
 	}
@@ -52,7 +59,7 @@ func Verify(ctx context.Context, claim string, maxSources int, logf func(string,
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			doc, err := fetch.Fetch(ctx, fetch.FetchRequest{URL: r.URL, Fit: claim})
+			doc, err := fetch.Fetch(ctx, fetch.FetchRequest{URL: r.URL, Fit: claim, Policy: policy})
 			if err != nil {
 				if logf != nil {
 					logf("source %s: %v", r.URL, err)

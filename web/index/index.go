@@ -102,7 +102,7 @@ func Open(path string) (*Index, error) {
 		return nil, err
 	}
 	ctx := context.Background()
-	if err := initSchema(ctx, db); err != nil {
+	if err := initSchema(ctx, db, path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}

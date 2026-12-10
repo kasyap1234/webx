@@ -15,6 +15,7 @@ import (
 
 	"github.com/kasyap1234/webx/web/fetch"
 	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/netguard"
 	"github.com/kasyap1234/webx/web/search"
 )
 
@@ -48,6 +49,9 @@ type Options struct {
 	// Tavily's output_schema: the report comes back as JSON matching the
 	// schema, with a "sources" field listing cited indices.
 	Schema map[string]any
+	// Policy, when non-nil, guards every fetch (and the search scrape path).
+	// nil = no guard.
+	Policy *netguard.Policy
 }
 
 // Deps are the pipeline's external effects, injectable so the orchestration
@@ -197,7 +201,7 @@ func fetchSources(ctx context.Context, do func(context.Context, fetch.FetchReque
 					return
 				}
 				r := hits[i]
-				doc, err := do(ctx, fetch.FetchRequest{URL: r.URL, Fit: query, AutoRender: false})
+				doc, err := do(ctx, fetch.FetchRequest{URL: r.URL, Fit: query, AutoRender: false, Policy: opts.Policy})
 				if err != nil {
 					if logf != nil {
 						logf("source %s: %v", r.URL, err)

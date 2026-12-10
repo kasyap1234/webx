@@ -11,8 +11,6 @@ import (
 	"strings"
 
 	readability "codeberg.org/readeck/go-readability/v2"
-	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
-	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	trafilatura "github.com/markusmobius/go-trafilatura"
 	"golang.org/x/net/html"
 )
@@ -47,7 +45,7 @@ func extractFromDOM(doc *Document, page *pageDOM, finalURL *url.URL, raw, wantBr
 	if doc.Markdown == "" {
 		// Last resort: convert the whole page. Done on a copy so the
 		// metadata passes below always see an untouched tree.
-		md, err := htmltomarkdown.ConvertNode(cloneTree(page.root), converter.WithDomain(domain))
+		md, err := htmlToMarkdown(cloneTree(page.root), domain)
 		if err != nil {
 			return nil, fmt.Errorf("extract %s: convert to markdown: %w", finalURL, err)
 		}
@@ -77,7 +75,7 @@ func extractReadability(doc *Document, root *html.Node, finalURL *url.URL, domai
 	if err != nil || article.Node == nil {
 		return
 	}
-	if md, cerr := htmltomarkdown.ConvertNode(article.Node, converter.WithDomain(domain)); cerr == nil && strings.TrimSpace(string(md)) != "" {
+	if md, cerr := htmlToMarkdown(article.Node, domain); cerr == nil && strings.TrimSpace(string(md)) != "" {
 		doc.Markdown = string(md)
 		doc.Extracted = true
 		doc.Extractor = "readability"
@@ -103,7 +101,7 @@ func extractTrafilatura(doc *Document, root *html.Node, finalURL *url.URL, domai
 	if err != nil || tr.ContentNode == nil {
 		return
 	}
-	if md, cerr := htmltomarkdown.ConvertNode(tr.ContentNode, converter.WithDomain(domain)); cerr == nil &&
+	if md, cerr := htmlToMarkdown(tr.ContentNode, domain); cerr == nil &&
 		len(strings.TrimSpace(string(md))) > len(strings.TrimSpace(doc.Markdown)) {
 		doc.Markdown = string(md)
 		doc.Extracted = true

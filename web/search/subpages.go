@@ -117,7 +117,7 @@ func crawlSubpages(ctx context.Context, resultURL string, per int, req Request) 
 	for _, p := range picks {
 		doc, err := fetch.Fetch(ctx, fetch.FetchRequest{
 			URL: p, Fit: fit,
-			Browser: req.Browser, Session: req.Session,
+			Browser: req.Browser, Session: req.Session, Policy: req.Policy,
 		})
 		if err != nil {
 			continue // subpages are best-effort — a dead link isn't a search error
