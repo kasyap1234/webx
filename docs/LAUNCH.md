@@ -3,6 +3,49 @@
 One-time maintainer steps to take webx from repo → revenue. Everything
 code-side is done; what's left is accounts, secrets, and DNS. ~2h total.
 
+## 0. Actions created by the `improve/100x` branch
+
+Code is done; these need an account, a secret or a one-time command. Details
+in the sections below where noted.
+
+- [ ] **Create the D1 database for `webxl`** (required, the worker will not
+      dedupe without it): `cd workers/webxl && npx wrangler d1 create webxl`,
+      paste the printed `database_id` into `wrangler.toml`
+      (`[[d1_databases]]`), then
+      `npx wrangler d1 execute webxl --remote --file=schema.sql`.
+      The KV binding was renamed `SEEN` to `MAILBOX`; redeploy with
+      `npx wrangler deploy`.
+- [ ] **Set `POLAR_TIERS` / `STRIPE_TIERS`** in `workers/webxl/wrangler.toml`
+      (`"prod_xxx:pro,prod_yyy:enterprise:400"`). They default to empty and
+      **unmapped products are now rejected**, so no license is issued until set.
+- [ ] **`BROWSERLESS_TOKEN`**: the `cloud` profile requires a long random
+      value (the `browserless` profile falls back to a local-only default);
+      webx connects with it over `WEBX_CDP_URL`. Put it in `.env`.
+- [ ] **Run the `docpacks` workflow once** (Actions, workflow_dispatch, or wait
+      for the weekly cron) to create the `docpacks` release. Until then
+      `webx docs sync` builds locally. Optionally set repo variables
+      `WEBX_EMBED_MODEL` / `WEBX_EMBED_BASE` and secret `WEBX_EMBED_KEY` so
+      packs ship vectors.
+- [ ] **Publish SDK 0.2.0** to npm and PyPI (section 3), then switch README
+      SDK wording from "next release" to the install commands.
+- [ ] **Optional: `BENCH_PUSH_TOKEN`** (fine-grained PAT, contents:write) so the
+      nightly bench workflow can commit `bench/HISTORY.md`. The workflow has
+      not run yet: trigger it once manually. It uses a SearXNG service for the
+      QA sets, which is what makes the SimpleQA number meaningful.
+- [ ] **Bump `mcp/server.json` `version` and the pinned image tag** at every
+      release, and refresh its description: it still says "Six focused tools by
+      default; 18 with WEBX_MCP_TOOLS=all"; the code ships 7 and 19.
+- [ ] **`pages.yml` still deploys to GitHub Pages.** The sites are live on
+      Cloudflare Pages (`webx-5sp.pages.dev`, `webx-docs.pages.dev`) via
+      `wrangler pages deploy`. Replace the workflow with a Cloudflare Pages
+      deploy (or Git integration) or delete it, so the two do not diverge.
+- [ ] **Test the Postgres store against a real database** before selling the
+      `durable` profile: `WEBX_TEST_PG_DSN=postgres://... go test ./internal/store`.
+- [ ] After upgrading an existing deployment, read the **Breaking** list in
+      `CHANGELOG.md`: indexes migrate to v2 on first open (keep the `.v1.bak`),
+      webhook receivers must verify the new signature, set
+      `WEBX_TRUSTED_PROXIES` behind a proxy.
+
 ## 1. Release (done once CI is green on main)
 
 ```bash
@@ -29,8 +72,8 @@ image, Homebrew formula bump in `kasyap1234/homebrew-tap`, SDK publishes (gated,
 `https://webxl.kasyap3103.workers.dev` — source in `workers/webxl/`, a
 zero-dep port of `internal/fulfill`. Routes: `POST /webhooks/polar`,
 `POST /webhooks/stripe`, `GET /health`, `GET /mailbox` (Bearer `ADMIN_TOKEN`;
-serves licenses when Resend isn't configured). KV namespace `SEEN` handles
-retry dedup + the mailbox spool. Already set: `WEBX_MAINTAINER_SEED`,
+serves licenses when Resend isn't configured). KV namespace `MAILBOX` holds the license spool; a D1
+database (`DB`) holds the idempotency ledger (see section 0). Already set: `WEBX_MAINTAINER_SEED`,
 `ADMIN_TOKEN`. To redeploy: `cd workers/webxl && npx wrangler deploy`.
 
 Remaining secrets to set (`npx wrangler secret put <NAME>` in `workers/webxl/`):
@@ -39,7 +82,7 @@ Remaining secrets to set (`npx wrangler secret put <NAME>` in `workers/webxl/`):
       `https://webxl.kasyap3103.workers.dev/webhooks/polar`, event `order.paid`.
       (Stripe also works: `STRIPE_WEBHOOK_SECRET`, `STRIPE_SECRET_KEY`.)
 - [ ] `POLAR_TIERS` / `STRIPE_TIERS` — product→tier maps (plain `[vars]`,
-      edit `wrangler.toml`): `"prod_xxx:pro,prod_yyy:enterprise:400"`.
+      edit `wrangler.toml`; empty means every product is rejected): `"prod_xxx:pro,prod_yyy:enterprise:400"`.
 - [ ] `RESEND_API_KEY` + verify sender domain → set `LICENSE_FROM`.
       Until then licenses land in `/mailbox` — fetch with
       `curl -H "Authorization: Bearer $ADMIN_TOKEN" .../mailbox` then

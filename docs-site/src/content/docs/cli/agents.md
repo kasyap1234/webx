@@ -23,7 +23,7 @@ Prefer `--css` when you know the shape — it's deterministic, free, and reprodu
 
 ## mcp
 
-`webx mcp` — run webx as an MCP server over **stdio**. On a running `serve`/`webxd`, the same 17 tools are exposed over streamable HTTP at `POST /mcp`.
+`webx mcp` — run webx as an MCP server over **stdio**. On a running `serve`/`webxd`, the same tools (7 by default, 19 with `WEBX_MCP_TOOLS=all`; see [MCP](/guides/mcp/)) are exposed over streamable HTTP at `POST /mcp`.
 
 Tools: `search` · `scrape` · `ask` · `query` · `map` · `doctor` · `crawl` · `extract` · `diff` · `research` · `verify` · `watch` · `similar` · `wayback` · `llms` · `answer` · `batch`
 

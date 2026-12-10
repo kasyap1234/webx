@@ -5,6 +5,17 @@ description: Five commands that cover the core loop — search, read, index, ans
 
 The core loop: **search → read → store → query**. Every command below works immediately after `go install`.
 
+## 0. Version-exact docs for your dependencies
+
+```bash
+cd your-project
+webx docs sync                                   # install doc packs for every dependency
+webx docs search "useEffect cleanup" --lib react
+webx scrape https://go.dev/doc/effective_go --query "how are errors handled"   # highlights only
+```
+
+See [Versioned docs](/guides/docs-packs/) and [Highlights and question formats](/guides/read-formats/).
+
 ## 1. Search the web
 
 ```bash
@@ -59,4 +70,4 @@ Firecrawl `/v1`/`/v2` routes are built in — point a Firecrawl SDK at the same 
 
 - [Fetch tiers & rendering](/guides/rendering/) — when http stops being enough
 - [Agents, MCP & skills](/guides/agents/) — wire webx into Claude Code, Cursor, Devin
-- [Command map](/cli/) — all 29 commands with flags
+- [Command map](/cli/) — all commands with flags

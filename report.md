@@ -1,4 +1,9 @@
 
+> Historical fix log from October 2026. The December 2026 hardening, performance
+> and docs work is summarized in `CHANGELOG.md` (Unreleased) and tracked item by
+> item in `docs/AUDIT-2026-12-10.md`. Numbers and counts below are as of their
+> dates (for example the MCP server then had 17 tools; it now has 7 by default).
+
 ## Polish audit — agent-facing quality pass
 
 Systematic edge-case sweep (bad inputs, empty results, JSON shapes,

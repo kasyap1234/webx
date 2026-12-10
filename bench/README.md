@@ -91,4 +91,10 @@ real pages compress far more (see RESULTS.md). Nightly runs:
 ## Public QA benchmarks
 
 SimpleQA Verified, FreshQA and FRAMES: see `eval/datasets/README.md` and
-`scripts/bench/fetch-datasets.sh`.
+`scripts/bench/fetch-datasets.sh`. Score a sample with
+`webx eval --bench eval/datasets/samples/simpleqa-50.jsonl --k 10 --workers 4`.
+With free anonymous providers most questions hit rate limits and return no
+results, so the number measures throttling more than ranking; the one recorded
+run is in `RESULTS.md`. Use a SearXNG backend (`WEBX_SEARXNG_URL`) for a
+meaningful figure. The nightly workflow has not run in CI yet, so
+`HISTORY.md` is empty.

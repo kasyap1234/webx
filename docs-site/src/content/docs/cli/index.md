@@ -1,9 +1,17 @@
 ---
 title: Command map
-description: All 29 webx commands, grouped by job — fetch, search & answer, index & watch, agents, server & admin.
+description: All webx commands, grouped by job — fetch, search & answer, index & watch, agents, server & admin.
 ---
 
-Every command accepts `--api <base-url>` to run on a remote `webx serve`/`webxd` instead of locally.
+Global flags: `-f json` on every command, and `--api <base-url>` on `scrape`, `search`, `crawl`, `batch`, `jobs`, `cancel` and `map` to run on a remote `webx serve`/`webxd`. See [conventions and exit codes](/cli/reference/).
+
+## Docs & setup
+
+| Command | What it does |
+|---|---|
+| [`docs`](/guides/docs-packs/) | Versioned offline docs packs: `sync`, `resolve`, `pull`, `build`, `search`, `ls`, `rm`, `export` |
+| `init` | Write `~/.webx/config.toml`, then probe providers |
+| `version` | Print version, commit, build date |
 
 ## Fetch — get pages
 
@@ -44,7 +52,7 @@ Every command accepts `--api <base-url>` to run on a remote `webx serve`/`webxd`
 | Command | What it does |
 |---|---|
 | [`extract <url>`](/cli/agents/#extract) | Page → schema'd JSON — deterministic CSS/JSON-LD or LLM |
-| [`mcp`](/cli/agents/#mcp) | MCP server — stdio, or `POST /mcp` on a running server (17 tools) |
+| [`mcp`](/cli/agents/#mcp) | MCP server — stdio, or `POST /mcp` on a running server (7 default tools) |
 | [`skill`](/cli/agents/#skill) | Emit a SKILL.md teaching agent harnesses how to use webx |
 | [`botkey`](/cli/agents/#botkey) | Web Bot Auth signing key + self-hostable JWKS |
 
