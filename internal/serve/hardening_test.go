@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	publicSeed  = "http://203.0.113.5/" // TEST-NET-3: public as far as the guard is concerned
+	publicSeed  = "http://8.8.8.8/" // a routable literal: passes the guard with no DNS
 	metadataURL = "http://169.254.169.254/latest/meta-data/"
 )
 
@@ -527,7 +527,7 @@ func TestMeteringPerPageInsideRunner(t *testing.T) {
 	s := New(st)
 	ctx := context.Background()
 	st.CreateJob(ctx, &store.Job{ID: "j", OwnerID: "keyA", Kind: "batch", Params: json.RawMessage(
-		`{"urls":["http://203.0.113.5/a","http://203.0.113.5/b","http://203.0.113.5/c"]}`)})
+		`{"urls":["http://8.8.8.8/a","http://8.8.8.8/b","http://8.8.8.8/c"]}`)})
 	job, _ := st.ClaimJob(ctx, time.Minute)
 	s.execute(ctx, job)
 	if err := s.Shutdown(ctx); err != nil { // drains the ledger
