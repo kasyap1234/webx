@@ -209,8 +209,13 @@ func (p *Postgres) ClaimJob(ctx context.Context, lease time.Duration) (*Job, err
 	if err != nil {
 		return nil, err
 	}
+	// A reclaimed job restarts from scratch: drop what the crashed worker
+	// stored (a queued job has none), so done and job_pages stay in step.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM job_pages WHERE job_id=$1`, id); err != nil {
+		return nil, err
+	}
 	j, err := scanPGJob(tx.QueryRowContext(ctx,
-		`UPDATE jobs SET status='running', updated_at=now(), lease_token=lease_token+1,
+		`UPDATE jobs SET status='running', updated_at=now(), lease_token=lease_token+1, done=0,
 		 lease_until = now() + make_interval(secs => $2)
 		 WHERE id=$1 RETURNING `+pgJobCols, id, lease.Seconds()))
 	if err != nil {
