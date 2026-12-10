@@ -188,6 +188,16 @@ class HelpersTest(unittest.TestCase):
         self.assertAlmostEqual(
             parse_retry_after("Thu, 01 Jan 1970 00:00:10 GMT", now=4.0), 6.0)
 
+    def test_parse_retry_after_malformed_is_none(self):
+        for bad in ("soon", "", "   ", "nan", "inf", "Thu, 99 Foo 2020 99:99:99 GMT", "12abc"):
+            self.assertIsNone(parse_retry_after(bad), bad)
+
+    def test_parse_retry_after_naive_date_is_utc(self):
+        # "-0000" yields a naive datetime from email.utils; it must mean UTC.
+        self.assertAlmostEqual(
+            parse_retry_after("Thu, 01 Jan 1970 00:00:10 -0000", now=4.0), 6.0)
+        self.assertEqual(parse_retry_after("-3"), 0.0)
+
     def test_backoff_bounds(self):
         self.assertEqual(backoff(3, 0.1, 0.5, rand=lambda: 1.0), 0.5)
         self.assertEqual(backoff(0, 0.1, 0.5, rand=lambda: 0.5), 0.05)

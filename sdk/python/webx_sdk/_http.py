@@ -5,8 +5,10 @@ Stdlib only (urllib). Kept separate from the API surface in client.py.
 
 from __future__ import annotations
 
+import datetime
 import email.utils
 import json
+import math
 import random
 import socket
 import time
@@ -22,16 +24,26 @@ MAX_RETRY_AFTER = 60.0
 
 
 def parse_retry_after(value: Optional[str], now: Optional[float] = None) -> Optional[float]:
-    """Retry-After → seconds (delta-seconds or HTTP-date), or None."""
-    if not value:
+    """Retry-After → seconds (delta-seconds or HTTP-date), or None if absent or malformed.
+
+    A date without a zone is read as UTC, as RFC 9110 dates are always GMT."""
+    if not value or not value.strip():
         return None
+    value = value.strip()
     try:
-        return max(0.0, float(value))
+        secs = float(value)
     except ValueError:
         pass
-    parsed = email.utils.parsedate_to_datetime(value) if value else None
+    else:
+        return max(0.0, secs) if math.isfinite(secs) else None
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
     if parsed is None:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     now = time.time() if now is None else now
     return max(0.0, parsed.timestamp() - now)
 
