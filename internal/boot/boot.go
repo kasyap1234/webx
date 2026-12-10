@@ -106,7 +106,7 @@ func ServeOptions(c config.Config) serve.Options {
 		slog.Warn("webx: license rejected (running free tier)", "err", err)
 	}
 	ttl := c.Jobs.TTL
-	if ttl == 0 {
+	if ttl <= 0 {
 		ttl = -time.Second // serve: negative disables retention
 	}
 	return serve.Options{

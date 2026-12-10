@@ -265,7 +265,7 @@ func Unknown(names []string) []string {
 	}
 	var out []string
 	for _, n := range names {
-		if (strings.HasPrefix(n, "WEBX_") || strings.HasPrefix(n, "WEBXD_")) && !known[n] {
+		if (strings.HasPrefix(n, "WEBX_") || strings.HasPrefix(n, "WEBXD_")) && !known[n] && !known[strings.TrimPrefix(n, "WEBX_")] {
 			out = append(out, n)
 		}
 	}

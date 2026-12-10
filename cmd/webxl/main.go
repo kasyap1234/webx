@@ -16,6 +16,9 @@
 //	RESEND_API_KEY        email delivery; without it licenses spool to MAILBOX_DIR
 //	LICENSE_FROM          sender, e.g. "webx licenses <licenses@yourdomain>"
 //	MAILBOX_DIR           spool dir (default ~/.webx/mailbox)
+//
+// Any of these may also be set in ~/.webx/config.toml (or $WEBX_CONFIG); the
+// environment wins.
 package main
 
 import (
@@ -31,7 +34,11 @@ import (
 )
 
 func main() {
-	c, err := config.Load(config.OSEnv)
+	get, _, path, ferr := config.OSLayered()
+	if ferr != nil {
+		log.Printf("config %s: %v", path, ferr)
+	}
+	c, err := config.Load(get)
 	if err != nil {
 		log.Fatalf("invalid configuration:\n%v", err)
 	}

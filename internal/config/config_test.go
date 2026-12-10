@@ -112,7 +112,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"WEBX_CRAWL_CONCURRENCY", "-2", "at least 1"},
 		{"WEBX_CRAWL_CONCURRENCY", "four", "not an integer"},
 		{"WEBX_RENDER_TABS", "-1", "at least 1"},
-		{"WEBX_RATE_RPM", "-5", "at least 1"},
+		{"WEBX_RATE_RPM", "-5", "at least 0"},
 		{"WEBX_MAX_CONCURRENCY", "-1", "at least 0"},
 		{"WEBX_RENDER_SESSION_TTL", "ten minutes", "not a duration"},
 		{"WEBX_RENDER_SESSION_TTL", "-1s", "negative"},
