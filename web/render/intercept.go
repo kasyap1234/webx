@@ -38,6 +38,9 @@ const blockWebSocketJS = `window.WebSocket = class WebSocket {
 // errBlockedByPolicy marks a request refused by an ad-block / media rule.
 var errBlockedByPolicy = errors.New("blocked by request filter")
 
+// policyTimeout bounds one AllowURL decision made from the interceptor.
+const policyTimeout = 15 * time.Second
+
 // maxVerdicts bounds the per-render policy cache.
 const maxVerdicts = 2048
 
@@ -68,12 +71,37 @@ func newGuard(req Request) *guard {
 // enforcing reports whether the guard carries a security policy. A failure
 // to install a purely cosmetic filter degrades to a warning; a failure to
 // install a security policy must fail the render.
-func (g *guard) enforcing() bool { return g.allow != nil }
+func (g *guard) enforcing() bool { return g.allowFn() != nil }
+
+// allowFn returns the current policy hook (nil when none).
+func (g *guard) allowFn() func(ctx context.Context, rawURL string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.allow
+}
+
+// configure re-targets a long-lived (session-tab) guard for the next render:
+// the ad/media filters follow the request, a supplied policy replaces the old
+// one, and memoised verdicts are dropped so DNS answers are not trusted for
+// the tab's whole life. Passing a zero Request resets the filters while the
+// policy stays.
+func (g *guard) configure(req Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.blockTrackers, g.blockMedia = req.BlockTrackers, req.BlockMedia
+	if req.AllowURL != nil {
+		g.allow = req.AllowURL
+	}
+	clear(g.verdicts)
+}
 
 // verdict returns nil when the request may proceed, otherwise the reason it
 // is refused.
 func (g *guard) verdict(ctx context.Context, rawURL string, rtype proto.NetworkResourceType) error {
-	if g.blockMedia {
+	g.mu.Lock()
+	blockMedia, blockTrackers, allow := g.blockMedia, g.blockTrackers, g.allow
+	g.mu.Unlock()
+	if blockMedia {
 		switch rtype {
 		case proto.NetworkResourceTypeImage, proto.NetworkResourceTypeMedia,
 			proto.NetworkResourceTypeFont, proto.NetworkResourceTypeStylesheet:
@@ -81,10 +109,10 @@ func (g *guard) verdict(ctx context.Context, rawURL string, rtype proto.NetworkR
 		}
 	}
 	u, perr := url.Parse(rawURL)
-	if g.blockTrackers && perr == nil && isTrackerHost(u.Hostname()) {
+	if blockTrackers && perr == nil && isTrackerHost(u.Hostname()) {
 		return errBlockedByPolicy
 	}
-	if g.allow == nil || isLocalScheme(u, perr) {
+	if allow == nil || isLocalScheme(u, perr) {
 		return nil
 	}
 	return g.allowed(ctx, rawURL)
@@ -99,7 +127,7 @@ func (g *guard) allowed(ctx context.Context, rawURL string) error {
 	if ok {
 		return err
 	}
-	err = callPolicy(ctx, g.allow, rawURL)
+	err = callPolicy(ctx, g.allowFn(), rawURL)
 	if ctx.Err() != nil {
 		return ctx.Err() // don't cache a verdict produced by cancellation
 	}
@@ -155,7 +183,12 @@ func (g *guard) install(page *rod.Page) (stop func(), err error) {
 	router := page.HijackRequests()
 	err = router.Add("*", "", func(h *rod.Hijack) {
 		req := h.Request
-		if verr := g.verdict(req.Req().Context(), req.URL().String(), req.Type()); verr != nil {
+		// A long-lived session guard has no render deadline; bound each
+		// policy decision (DNS) so a stalled lookup cannot pin the request.
+		vctx, cancel := context.WithTimeout(req.Req().Context(), policyTimeout)
+		verr := g.verdict(vctx, req.URL().String(), req.Type())
+		cancel()
+		if verr != nil {
 			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
 			return
 		}
