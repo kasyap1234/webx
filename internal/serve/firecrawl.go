@@ -331,7 +331,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 	// {"type":"json","schema":..,"prompt":..} → LLM extraction on the doc we
 	// already fetched.
 	if schema, prompt, ok := opts.Formats.jsonSpec(); ok {
-		res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{
+		res, err := s.llmExtract(r.Context(), fetch.ExtractRequest{
 			URL: doc.FinalURL, Markdown: doc.Markdown, Title: doc.Title,
 			Schema: schema, Prompt: prompt,
 		})
@@ -651,7 +651,7 @@ func (s *Server) v2ExtractOne(r *http.Request, opts *v2ScrapeOptions, u string,
 	schema, css map[string]any, prompt string) map[string]any {
 	item := map[string]any{"url": u}
 	if len(css) == 0 {
-		res, err := fetch.Extract(r.Context(), fetch.ExtractRequest{URL: u, Schema: schema, Prompt: prompt})
+		res, err := s.llmExtract(r.Context(), fetch.ExtractRequest{URL: u, Schema: schema, Prompt: prompt})
 		if err != nil {
 			item["error"] = err.Error()
 		} else {

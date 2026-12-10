@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -642,23 +641,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Closed only after Run returns: workers and the usage ledger write to
+	// the store until they have drained.
 	defer st.Close()
-	srv := serve.New(st)
-	srv.RunWorkers(cmd.Context(), serveWorkers)
-	go srv.RunScheduler(cmd.Context())
 	fmt.Fprintf(cmd.ErrOrStderr(), "webx listening on %s\n", serveAddr)
-	httpSrv := &http.Server{
-		Addr: serveAddr, Handler: srv.Handler(),
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-	errc := make(chan error, 1)
-	go func() { errc <- httpSrv.ListenAndServe() }()
-	select {
-	case err := <-errc:
-		return err
-	case <-cmd.Context().Done(): // SIGINT/SIGTERM: drain in-flight requests, then exit cleanly
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return httpSrv.Shutdown(sctx)
-	}
+	// cmd.Context() is cancelled on SIGINT/SIGTERM; Run then drains requests,
+	// requeues in-flight jobs and flushes webhooks and the ledger.
+	return serve.New(st).Run(cmd.Context(), serveAddr, serveWorkers)
 }

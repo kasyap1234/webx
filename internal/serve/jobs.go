@@ -155,7 +155,7 @@ func (s *Server) extractOne(run *jobRun, p extractReq, u string) {
 		s.extractCSS(run, p, u)
 		return
 	}
-	res, err := fetch.Extract(run.ctx, fetch.ExtractRequest{
+	res, err := s.llmExtract(run.ctx, fetch.ExtractRequest{
 		URL: u, Schema: p.Schema, Prompt: p.Prompt, Browser: p.Browser,
 		Session: scopedSession(run.job.OwnerID, p.Session),
 	})
@@ -431,7 +431,7 @@ func (s *Server) agentRead(ctx context.Context, owner string, req agentReq, u st
 	if md == "" {
 		md = doc.Markdown
 	}
-	res, err := fetch.Extract(ctx, fetch.ExtractRequest{
+	res, err := s.llmExtract(ctx, fetch.ExtractRequest{
 		URL: doc.FinalURL, Title: doc.Title, Markdown: md,
 		Schema: schema, Prompt: req.Goal,
 	})
