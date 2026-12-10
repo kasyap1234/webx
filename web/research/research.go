@@ -108,7 +108,7 @@ func Run(ctx context.Context, query string, opts Options, logf func(string, ...a
 				content = doc.Markdown
 			}
 			if len(content) > 3000 {
-				content = content[:3000] + "…"
+				content = index.TruncateEllipsis(content, 3000)
 			}
 			title := doc.Title
 			if title == "" {

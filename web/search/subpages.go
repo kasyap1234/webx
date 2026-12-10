@@ -127,7 +127,7 @@ func crawlSubpages(ctx context.Context, resultURL string, per int, req Request) 
 			excerpt = doc.Excerpt
 		}
 		if len(excerpt) > subpageExcerptChars {
-			excerpt = excerpt[:subpageExcerptChars]
+			excerpt = index.TruncateUTF8(excerpt, subpageExcerptChars)
 		}
 		out = append(out, Subpage{URL: doc.FinalURL, Title: doc.Title, Excerpt: excerpt})
 	}
