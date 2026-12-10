@@ -8,11 +8,10 @@ package fetch
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
+	"sync"
 )
 
 // AgentReady is the host's agent-friendliness report.
@@ -38,11 +37,17 @@ var aiBotAgents = []string{
 	"amazonbot", "perplexitybot", "anthropic-ai", "chatgpt-user", "meta-externalagent",
 }
 
-var agentReadyClient = &http.Client{Timeout: 6 * time.Second}
+// hostProber carries what the probes share: a pooled client honoring the
+// fetch's proxy/TLS/policy settings, and the robots cache.
+type hostProber struct {
+	client *http.Client
+	robots *RobotsChecker
+}
 
 // probeAgentReady fills Document.AgentReady from host metadata. Probes are
-// small well-known GETs — robots.txt, a few standards files — best-effort.
-func probeAgentReady(ctx context.Context, finalURL *url.URL, doc *Document, respHeader http.Header) {
+// small well-known GETs — robots.txt, a few standards files — best-effort,
+// issued concurrently so the report costs one round-trip, not seven.
+func probeAgentReady(ctx context.Context, p hostProber, finalURL *url.URL, doc *Document, respHeader http.Header) {
 	ar := &AgentReady{}
 	if doc.AgentReady != nil && doc.AgentReady.MarkdownNative {
 		ar.MarkdownNative = true
@@ -50,66 +55,83 @@ func probeAgentReady(ctx context.Context, finalURL *url.URL, doc *Document, resp
 	if doc.LLMSTxt {
 		ar.LLMsTxt = finalURL.Scheme + "://" + finalURL.Host + "/llms.txt"
 	}
-	if bots, sitemaps := aiBotPolicy(ctx, finalURL); len(bots) > 0 || len(sitemaps) > 0 {
-		ar.AIBots = bots
-		ar.Sitemaps = sitemaps
-	}
-	if cat := probeWellKnown(ctx, finalURL, "/.well-known/api-catalog", "json", "linkset"); cat != "" {
-		ar.APICatalog = cat
-	}
-	if card := probeWellKnown(ctx, finalURL, "/.well-known/agent.json", "json"); card != "" {
-		ar.AgentCard = card
-	}
 	// TDMRep — the EU's machine-readable text/data-mining reservation:
 	// /.well-known/tdmrep.json or the tdm-reservation response header.
-	if respHeader != nil && strings.EqualFold(strings.TrimSpace(respHeader.Get("tdm-reservation")), "1") {
-		ar.TDMReserved = true
+	headerTDM := respHeader != nil && strings.EqualFold(strings.TrimSpace(respHeader.Get("tdm-reservation")), "1")
+
+	var wg sync.WaitGroup
+	probe := func(dst *string, path string, wantCT ...string) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			*dst = p.probeWellKnown(ctx, finalURL, path, wantCT...)
+		}()
 	}
-	if !ar.TDMReserved && probeWellKnown(ctx, finalURL, "/.well-known/tdmrep.json", "json") != "" {
-		ar.TDMReserved = true
+	var catalog, card, tdm, aiTxt, agentsMD string
+	probe(&catalog, "/.well-known/api-catalog", "json", "linkset")
+	probe(&card, "/.well-known/agent.json", "json")
+	if !headerTDM {
+		probe(&tdm, "/.well-known/tdmrep.json", "json")
 	}
-	if probeWellKnown(ctx, finalURL, "/ai.txt", "text") != "" {
-		ar.AITxt = true
+	probe(&aiTxt, "/ai.txt", "text")
+	probe(&agentsMD, "/AGENTS.md", "text", "markdown")
+	rf := p.robots.file(ctx, finalURL)
+	wg.Wait()
+
+	if rf.present {
+		ar.AIBots = aiBotPolicy(rf)
+		ar.Sitemaps = rf.sitemaps
 	}
-	if probeWellKnown(ctx, finalURL, "/AGENTS.md", "text", "markdown") != "" {
-		ar.AgentsMD = true
-	}
-	for _, raw := range doc.JSONLD {
-		var probe struct {
-			Type any `json:"@type"`
-		}
-		if json.Unmarshal(raw, &probe) == nil {
-			switch t := probe.Type.(type) {
-			case string:
-				ar.JSONLDTypes = appendIfNew(ar.JSONLDTypes, t)
-			case []any:
-				for _, v := range t {
-					if s, ok := v.(string); ok {
-						ar.JSONLDTypes = appendIfNew(ar.JSONLDTypes, s)
-					}
-				}
-			}
-		}
-	}
+	ar.APICatalog, ar.AgentCard = catalog, card
+	ar.TDMReserved = headerTDM || tdm != ""
+	ar.AITxt, ar.AgentsMD = aiTxt != "", agentsMD != ""
+	ar.JSONLDTypes = jsonldTypes(doc.JSONLD)
 	// Always attach — an empty agent_ready{} distinguishes "probed, host
 	// exposes nothing" from "flag not passed" in JSON output.
 	doc.AgentReady = ar
 }
 
+// jsonldTypes collects the distinct schema.org @type names across entities.
+func jsonldTypes(entities []json.RawMessage) []string {
+	var types []string
+	for _, raw := range entities {
+		var probe struct {
+			Type any `json:"@type"`
+		}
+		if json.Unmarshal(raw, &probe) != nil {
+			continue
+		}
+		switch t := probe.Type.(type) {
+		case string:
+			types = appendIfNew(types, t)
+		case []any:
+			for _, v := range t {
+				if s, ok := v.(string); ok {
+					types = appendIfNew(types, s)
+				}
+			}
+		}
+	}
+	return types
+}
+
 // probeWellKnown GETs a well-known/site-root file and returns its URL when
 // it answers 200 with one of the expected content-type fragments.
-func probeWellKnown(ctx context.Context, u *url.URL, path string, wantCT ...string) string {
+func (p hostProber) probeWellKnown(ctx context.Context, u *url.URL, path string, wantCT ...string) string {
 	target := u.Scheme + "://" + u.Host + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return ""
 	}
 	signBotRequest(req)
-	resp, err := agentReadyClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
+	resp, err := p.client.Do(req)
+	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
+	defer drainClose(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	for _, w := range wantCT {
 		if strings.Contains(ct, w) {
@@ -128,98 +150,17 @@ func appendIfNew(xs []string, s string) []string {
 	return append(xs, s)
 }
 
-// aiBotPolicy parses robots.txt for the known AI agents plus the Sitemap:
-// lines — the host's own URL inventory is agent-relevant metadata too. A bot
-// is "blocked" when its group (or *) disallows /, "allowed" otherwise.
-func aiBotPolicy(ctx context.Context, u *url.URL) (map[string]string, []string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		u.Scheme+"://"+u.Host+"/robots.txt", nil)
-	if err != nil {
-		return nil, nil
-	}
-	signBotRequest(req)
-	resp, err := agentReadyClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		return nil, nil
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-
-	// Group robots.txt into per-UA rule sets.
-	groups := map[string][]string{} // ua → disallow patterns
-	var cur []string
-	var curUAs []string
-	inGroup := false
-	flush := func() {
-		for _, ua := range curUAs {
-			groups[ua] = append(groups[ua], cur...)
-		}
-		cur, curUAs = nil, nil
-	}
-	var sitemaps []string
-	for _, raw := range strings.Split(string(body), "\n") {
-		line := strings.TrimSpace(raw)
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = strings.TrimSpace(line[:i])
-		}
-		if line == "" {
-			if inGroup {
-				flush()
-				inGroup = false
-			}
-			continue
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
-		switch k {
-		case "sitemap":
-			if v != "" {
-				sitemaps = append(sitemaps, v)
-			}
-		case "user-agent":
-			if inGroup && len(cur) > 0 { // new UA line after rules → new group
-				flush()
-			}
-			inGroup = true
-			curUAs = append(curUAs, strings.ToLower(v))
-		case "disallow":
-			cur = append(cur, "d:"+v)
-		case "allow":
-			cur = append(cur, "a:"+v)
-		}
-	}
-	if inGroup {
-		flush()
-	}
-
-	out := map[string]string{}
-	// Whole-site gate only: Disallow:/ blocks the bot unless an explicit
-	// Allow:/ exists. Per-path nuance is intentionally not reported.
-	blocked := func(rules []string) bool {
-		dis, allow := false, false
-		for _, r := range rules {
-			if r == "d:/" {
-				dis = true
-			}
-			if r == "a:/" {
-				allow = true
-			}
-		}
-		return dis && !allow
-	}
+// aiBotPolicy reports, per known AI crawler, whether robots.txt lets it
+// fetch the site root: "blocked" when its group (or *) disallows /, else
+// "allowed". Per-path nuance is intentionally not reported.
+func aiBotPolicy(rf *robotsFile) map[string]string {
+	out := make(map[string]string, len(aiBotAgents))
 	for _, bot := range aiBotAgents {
-		rules, named := groups[bot]
-		if !named {
-			rules = groups["*"]
-		}
-		if blocked(rules) {
-			out[bot] = "blocked"
-		} else {
+		if rf.allowed(bot, "/") {
 			out[bot] = "allowed"
+		} else {
+			out[bot] = "blocked"
 		}
 	}
-	return out, sitemaps
+	return out
 }

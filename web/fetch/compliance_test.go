@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 )
 
 // The compliance probes should pick up tdmrep.json, ai.txt, AGENTS.md,
@@ -85,7 +86,8 @@ func TestWellKnownNegative(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	if got := probeWellKnown(context.Background(), u, "/.well-known/tdmrep.json", "json"); got != "" {
+	p := hostProber{client: NewClient(ClientOptions{Timeout: time.Second}), robots: NewRobotsChecker()}
+	if got := p.probeWellKnown(context.Background(), u, "/.well-known/tdmrep.json", "json"); got != "" {
 		t.Fatalf("probeWellKnown 404 → %q, want \"\"", got)
 	}
 }
