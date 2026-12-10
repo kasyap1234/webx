@@ -1,20 +1,52 @@
 package render
 
 import (
-	"strconv"
+	"sync/atomic"
 	"time"
 )
 
-// Tunables, all env-driven so one binary fits a laptop CLI and a multi-tenant
-// server alike.
+// Settings are the operator-level knobs of the render package. The package
+// never reads the environment: the host program calls Configure once at
+// startup, before the first render (pool limits are fixed on first use).
+// Zero fields take the defaults noted below.
+type Settings struct {
+	Engine        string        // "" | chrome | light | lightpanda — default engine
+	URL           string        // remote render service; bypasses local browsers
+	CDPURL        string        // attach to an existing DevTools endpoint
+	LightpandaURL string        // Lightpanda CDP server (default :9222, else spawn)
+	ChromeBin     string        // Chrome executable to launch
+	Browsers      int           // max live browsers (LRU), default 2
+	Tabs          int           // max concurrent pages, default 8
+	Sessions      int           // max named page sessions, default 8
+	SessionTTL    time.Duration // idle page-session lifetime, default 10m
+	Headful       bool          // launch a visible Chrome
+}
+
 const (
-	envBrowsers   = "WEBX_RENDER_BROWSERS"    // max live browsers (LRU), default 2
-	envTabs       = "WEBX_RENDER_TABS"        // max concurrent pages, default 8
-	envSessions   = "WEBX_RENDER_SESSIONS"    // max named page sessions, default 8
-	envSessionTTL = "WEBX_RENDER_SESSION_TTL" // idle page-session lifetime, default 10m
-	envHeadful    = "WEBX_RENDER_HEADFUL"     // "1"/"true" launches a visible Chrome
+	defaultBrowsers   = 2
+	defaultTabs       = 8
+	defaultSessions   = 8
+	defaultSessionTTL = 10 * time.Minute
 )
 
+var settings atomic.Pointer[Settings]
+
+// Configure installs s process-wide and returns the previous settings so
+// tests can restore them.
+func Configure(s Settings) (prev Settings) {
+	prev = current()
+	settings.Store(&s)
+	return prev
+}
+
+func current() Settings {
+	if s := settings.Load(); s != nil {
+		return *s
+	}
+	return Settings{}
+}
+
+// config is the resolved pool sizing derived from Settings.
 type config struct {
 	browsers   int
 	tabs       int
@@ -23,27 +55,27 @@ type config struct {
 	headless   bool
 }
 
-// configFromEnv resolves limits through get (os.Getenv in production) so the
-// parsing is testable without mutating process state. Non-positive or
-// malformed values fall back to the defaults rather than disabling a bound.
-func configFromEnv(get func(string) string) config {
-	ttl := 10 * time.Minute
-	if d, err := time.ParseDuration(get(envSessionTTL)); err == nil && d > 0 {
-		ttl = d
-	}
-	headful, _ := strconv.ParseBool(get(envHeadful))
+// resolve fills defaults, so a non-positive limit never disables a bound.
+func (s Settings) resolve() config {
 	return config{
-		browsers:   positiveInt(get(envBrowsers), 2),
-		tabs:       positiveInt(get(envTabs), 8),
-		sessions:   positiveInt(get(envSessions), 8),
-		sessionTTL: ttl,
-		headless:   !headful,
+		browsers:   positiveOr(s.Browsers, defaultBrowsers),
+		tabs:       positiveOr(s.Tabs, defaultTabs),
+		sessions:   positiveOr(s.Sessions, defaultSessions),
+		sessionTTL: positiveDurOr(s.SessionTTL, defaultSessionTTL),
+		headless:   !s.Headful,
 	}
 }
 
-func positiveInt(s string, def int) int {
-	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+func positiveOr(n, def int) int {
+	if n > 0 {
 		return n
+	}
+	return def
+}
+
+func positiveDurOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
 	}
 	return def
 }

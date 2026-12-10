@@ -241,7 +241,7 @@ func renderRead(ctx context.Context, out, errw io.Writer, doc *fetch.Document, q
 		return fmt.Errorf("unknown --format %q (want text|json)", format)
 	}
 	opts := fetch.HighlightOptions{Budget: budget}
-	if eb := index.EmbedBatchFromEnv(); eb != nil {
+	if eb := index.EmbedBatch(); eb != nil {
 		opts.Embed = eb
 	}
 	head := readHead{URL: doc.URL, FinalURL: doc.FinalURL, Title: doc.Title, StatusCode: doc.StatusCode}

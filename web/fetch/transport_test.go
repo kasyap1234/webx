@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"io"
 	"net"
 	"net/http"
@@ -178,8 +179,7 @@ func TestFetchPolicyCodes(t *testing.T) {
 
 func TestProxyAllowList(t *testing.T) {
 	p := &netguard.Policy{BlockPrivate: true}
-	t.Setenv("WEBX_PROXY", "")
-	t.Setenv("WEBX_PROXY_ALLOW", "proxy.corp:8080, other.corp")
+	testconf.Update(t, Configure, func(s *Settings) { s.ProxyAllow = []string{"proxy.corp:8080", "other.corp"} })
 	for proxy, ok := range map[string]bool{
 		"":                         true, // no proxy
 		"http://proxy.corp:8080":   true,

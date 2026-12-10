@@ -85,7 +85,7 @@ func storeResponse(ctx context.Context, key string, resp *Response) {
 
 func cacheConn() (*sql.DB, error) {
 	cacheOnce.Do(func() {
-		path := filepath.Join(filepath.Dir(index.DefaultPathEnv()), "cache.db")
+		path := filepath.Join(filepath.Dir(index.ConfiguredPath()), "cache.db")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			cacheErr = err
 			return

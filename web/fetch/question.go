@@ -8,7 +8,6 @@ package fetch
 import (
 	"context"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -32,13 +31,6 @@ type QuestionResult struct {
 	Unverified  []int   `json:"unverified_citations,omitempty"` // markers it could not support
 	AnswerError string  `json:"answer_error,omitempty"`
 	HighlightSet
-}
-
-// LLMConfigured reports whether the operator pointed webx at a chat model.
-// The Ollama default alone does not count: asking an endpoint nobody set up
-// would turn every question into a connection error.
-func LLMConfigured() bool {
-	return os.Getenv("WEBX_LLM_BASE") != "" || os.Getenv("WEBX_LLM_MODEL") != "" || os.Getenv("WEBX_LLM_KEY") != ""
 }
 
 const questionSystem = "You answer a question about a web page using ONLY the numbered passages provided. " +

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 )
@@ -16,18 +15,14 @@ const (
 	// defaultSearchTimeout bounds the whole fan-out; whatever arrived by then
 	// is fused and the stragglers are reported as timeouts.
 	defaultSearchTimeout = 10 * time.Second
-
-	// Env overrides (Go duration syntax, e.g. "2500ms").
-	providerTimeoutEnv = "WEBX_SEARCH_PROVIDER_TIMEOUT"
-	searchTimeoutEnv   = "WEBX_SEARCH_TIMEOUT"
 )
 
 // timeouts resolves the per-provider and overall fan-out deadlines:
-// request field, then env, then default. The overall deadline is never
+// request field, then Settings, then default. The overall deadline is never
 // shorter than the per-provider one.
 func timeouts(req Request) (perProvider, overall time.Duration) {
-	perProvider = firstPositive(req.ProviderTimeout, envDuration(providerTimeoutEnv), defaultProviderTimeout)
-	overall = firstPositive(req.Timeout, envDuration(searchTimeoutEnv), defaultSearchTimeout)
+	perProvider = firstPositive(req.ProviderTimeout, current().ProviderTimeout, defaultProviderTimeout)
+	overall = firstPositive(req.Timeout, current().Timeout, defaultSearchTimeout)
 	if overall < perProvider {
 		overall = perProvider
 	}
@@ -41,14 +36,6 @@ func firstPositive(ds ...time.Duration) time.Duration {
 		}
 	}
 	return 0
-}
-
-func envDuration(name string) time.Duration {
-	d, err := time.ParseDuration(os.Getenv(name))
-	if err != nil || d <= 0 {
-		return 0
-	}
-	return d
 }
 
 // gathered is the raw output of one provider fan-out.

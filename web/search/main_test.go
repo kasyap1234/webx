@@ -3,6 +3,8 @@ package search
 import (
 	"os"
 	"testing"
+
+	"github.com/kasyap1234/webx/web/index"
 )
 
 // TestMain points the on-disk caches at a throwaway directory so tests never
@@ -12,7 +14,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	os.Setenv("WEBX_INDEX_DB", dir+"/index.db")
+	index.Configure(index.Settings{DB: dir + "/index.db"})
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

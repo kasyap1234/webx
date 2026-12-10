@@ -5,8 +5,11 @@ import (
 	"flag"
 	"io"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kasyap1234/webx/internal/config"
 )
 
 func env(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
@@ -16,20 +19,21 @@ func TestParseConfigDefaultsAndPrecedence(t *testing.T) {
 		name string
 		args []string
 		env  map[string]string
-		want config
+		want daemon
 	}{
 		{"defaults", []string{"--dsn", "postgres://x"}, nil,
-			config{Addr: ":8080", Backend: "pg", DSN: "postgres://x", Workers: 4}},
+			daemon{Addr: ":8080", Backend: "pg", DSN: "postgres://x", Workers: 4}},
 		{"env", nil, map[string]string{"WEBXD_ADDR": ":9", "WEBXD_STORE": "sqlite", "WEBXD_DSN": "/tmp/j.db", "WEBXD_WORKERS": "7"},
-			config{Addr: ":9", Backend: "sqlite", DSN: "/tmp/j.db", Workers: 7}},
+			daemon{Addr: ":9", Backend: "sqlite", DSN: "/tmp/j.db", Workers: 7}},
 		{"flags beat env", []string{"--addr", ":1", "--workers", "2"}, map[string]string{"WEBXD_ADDR": ":9", "WEBXD_WORKERS": "7", "WEBXD_DSN": "d"},
-			config{Addr: ":1", Backend: "pg", DSN: "d", Workers: 2}},
+			daemon{Addr: ":1", Backend: "pg", DSN: "d", Workers: 2}},
 		{"postgres alias", []string{"--store", "postgres", "--dsn", "d"}, nil,
-			config{Addr: ":8080", Backend: "pg", DSN: "d", Workers: 4}},
+			daemon{Addr: ":8080", Backend: "pg", DSN: "d", Workers: 4}},
 	}
 	for _, c := range cases {
 		got, err := parseConfig(c.args, env(c.env), io.Discard)
-		if err != nil || got != c.want {
+		got.Cfg = config.Config{} // the full config is covered by internal/config
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 	}
@@ -45,7 +49,9 @@ func TestParseConfigRejects(t *testing.T) {
 		{"pg without dsn", nil, nil, "--dsn"},
 		{"unknown store", []string{"--store", "mysql"}, nil, "unknown --store"},
 		{"zero workers", []string{"--store", "sqlite", "--workers", "0"}, nil, "--workers"},
-		{"negative workers via env", []string{"--store", "sqlite"}, map[string]string{"WEBXD_WORKERS": "-3"}, "--workers"},
+		{"negative workers via env", []string{"--store", "sqlite"}, map[string]string{"WEBXD_WORKERS": "-3"}, "WEBXD_WORKERS"},
+		{"invalid shared setting fails fast", []string{"--store", "sqlite"}, map[string]string{"WEBX_BLOCK_PRIVATE": "nope", "WEBX_RATE_RPM": "x"}, "WEBX_BLOCK_PRIVATE"},
+		{"every problem reported", []string{"--store", "sqlite"}, map[string]string{"WEBX_BLOCK_PRIVATE": "nope", "WEBX_RATE_RPM": "x"}, "WEBX_RATE_RPM"},
 		{"garbage workers env", []string{"--store", "sqlite"}, map[string]string{"WEBXD_WORKERS": "4x"}, "WEBXD_WORKERS"},
 		{"empty addr", []string{"--store", "sqlite", "--addr", ""}, nil, "--addr"},
 		{"stray arg", []string{"--store", "sqlite", "extra"}, nil, "unexpected argument"},
@@ -68,7 +74,7 @@ func TestParseConfigHelp(t *testing.T) {
 }
 
 func TestOpenStoreSQLite(t *testing.T) {
-	st, err := openStore(config{Backend: "sqlite", DSN: filepath.Join(t.TempDir(), "jobs.db")})
+	st, err := openStore(daemon{Backend: "sqlite", DSN: filepath.Join(t.TempDir(), "jobs.db")})
 	if err != nil {
 		t.Fatal(err)
 	}

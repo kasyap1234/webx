@@ -15,7 +15,7 @@ func TestRunStopsCleanlyOnCancel(t *testing.T) {
 	st := mustStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- New(st).Run(ctx, "127.0.0.1:0", 1) }()
+	go func() { done <- New(st, Options{}).Run(ctx, "127.0.0.1:0", 1) }()
 	time.Sleep(100 * time.Millisecond) // let the listener and workers start
 	cancel()
 	select {

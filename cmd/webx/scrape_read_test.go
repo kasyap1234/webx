@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
+	"github.com/kasyap1234/webx/web/index"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,9 +23,8 @@ func cliDoc() *fetch.Document {
 
 func noLLMEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"WEBX_LLM_BASE", "WEBX_LLM_MODEL", "WEBX_LLM_KEY", "WEBX_EMBED_MODEL"} {
-		t.Setenv(k, "")
-	}
+	testconf.Set(t, fetch.Configure, fetch.Settings{})
+	testconf.Set(t, index.Configure, index.Settings{})
 }
 
 func TestRenderReadHighlightsText(t *testing.T) {

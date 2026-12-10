@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -72,8 +73,7 @@ func newEmbedStub(t *testing.T) *embedStub {
 
 func useEmbedStub(t *testing.T, s *embedStub) {
 	t.Helper()
-	t.Setenv("WEBX_EMBED_MODEL", "test-embed")
-	t.Setenv("WEBX_EMBED_BASE", s.srv.URL)
+	testconf.Update(t, Configure, func(c *Settings) { c.EmbedModel, c.EmbedBase = "test-embed", s.srv.URL })
 	t.Cleanup(func(old, oldQ time.Duration) func() {
 		return func() { embedBackoffBase, queueBackoffBase = old, oldQ }
 	}(embedBackoffBase, queueBackoffBase))
@@ -197,7 +197,7 @@ func TestEmbedTransientErrorRetried(t *testing.T) {
 	stub := newEmbedStub(t)
 	useEmbedStub(t, stub)
 	stub.failNext.Store(2)
-	e := embedFromEnv()
+	e := newEmbedder()
 	vecs, err := e.embedBatch(context.Background(), []string{"a", "b"})
 	if err != nil || len(vecs) != 2 {
 		t.Fatalf("vecs=%v err=%v", vecs, err)
@@ -307,7 +307,7 @@ func TestFlushBackfillsUnembeddedDocs(t *testing.T) {
 // The corpus records its embed model; querying with another must fail loudly.
 func TestModelStampMismatch(t *testing.T) {
 	useEmbedStub(t, newEmbedStub(t))
-	t.Setenv("WEBX_EMBED_MODEL", "model-a")
+	testconf.Update(t, Configure, func(s *Settings) { s.EmbedModel = "model-a" })
 	path := filepath.Join(t.TempDir(), "idx.db")
 	ctx := context.Background()
 
@@ -323,7 +323,7 @@ func TestModelStampMismatch(t *testing.T) {
 	}
 	idx.Close()
 
-	t.Setenv("WEBX_EMBED_MODEL", "model-b")
+	testconf.Update(t, Configure, func(s *Settings) { s.EmbedModel = "model-b" })
 	idx2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestModelStampMismatch(t *testing.T) {
 
 func TestPageModeStillWorks(t *testing.T) {
 	useEmbedStub(t, newEmbedStub(t))
-	t.Setenv("WEBX_INDEX_EMBED", "page")
+	testconf.Update(t, Configure, func(s *Settings) { s.PageEmbed = true })
 	ctx := context.Background()
 	idx := openTemp(t)
 	if err := idx.Put(ctx, Page{URL: "https://ex.com/p", Title: "T", Body: "body text"}); err != nil {

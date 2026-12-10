@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 )
@@ -52,7 +51,7 @@ func newRequestID(r *http.Request) string {
 
 // ── CORS ────────────────────────────────────────────────────────────────
 
-// corsConfig parses WEBX_CORS_ORIGINS — comma-separated origins or "*".
+// corsConfig holds the allowed origins — explicit origins or "*".
 // Empty (default) = CORS off: an API for agents/CLIs shouldn't answer
 // browser cross-origin calls unless the operator opts in.
 type corsConfig struct {
@@ -60,17 +59,16 @@ type corsConfig struct {
 	origins map[string]bool
 }
 
-func corsFromEnv() *corsConfig {
-	v := os.Getenv("WEBX_CORS_ORIGINS")
-	if v == "" {
+// newCORS returns nil (CORS off) for an empty list.
+func newCORS(origins []string) *corsConfig {
+	if len(origins) == 0 {
 		return nil
 	}
 	c := &corsConfig{origins: map[string]bool{}}
-	for _, o := range strings.Split(v, ",") {
-		o = strings.TrimSpace(o)
+	for _, o := range origins {
 		if o == "*" {
 			c.any = true
-		} else if o != "" {
+		} else {
 			c.origins[o] = true
 		}
 	}

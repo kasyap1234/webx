@@ -18,9 +18,9 @@ type TargetGuard struct {
 	policy *netguard.Policy
 }
 
-// NewTargetGuard builds the guard from the WEBX_* environment.
-func NewTargetGuard() *TargetGuard {
-	return &TargetGuard{policy: netguard.FromEnv()}
+// NewTargetGuard builds the guard around p (nil = unguarded).
+func NewTargetGuard(p *netguard.Policy) *TargetGuard {
+	return &TargetGuard{policy: p}
 }
 
 // Policy exposes the underlying policy so fetch requests and job workers

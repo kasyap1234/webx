@@ -24,10 +24,9 @@ func TestResultPublishedOmitzero(t *testing.T) {
 	}
 }
 
-// With no WEBX_EMBED_MODEL configured, rerank falls back to lexical scoring —
+// With no embed model configured, rerank falls back to lexical scoring —
 // a snippet covering the query terms must outrank an equal-score bare one.
 func TestRerankLexicalFallback(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	results := []Result{
 		{Title: "Unrelated", URL: "https://a", Snippet: "cooking recipes and pasta", Score: 0.6},
 		{Title: "Go maps", URL: "https://b", Snippet: "golang maps tutorial generics", Score: 0.5},
@@ -86,7 +85,6 @@ func TestComposeAnswer(t *testing.T) {
 // When contents[i] is populated the snippet path is bypassed — a term-rich
 // snippet must NOT earn the coverage boost once the page body was scraped.
 func TestRerankPrefersScrapedContent(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	results := []Result{
 		{Title: "A", URL: "https://a", Snippet: "golang generics golang generics", Score: 0.5},
 		{Title: "B", URL: "https://b", Snippet: "golang generics", Score: 0.5},

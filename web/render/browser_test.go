@@ -28,11 +28,11 @@ func needChrome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
-	if os.Getenv("WEBX_RENDER_URL") != "" || os.Getenv("WEBX_CDP_URL") != "" {
+	if current().URL != "" || current().CDPURL != "" {
 		t.Skip("render env points elsewhere")
 	}
 	if !chromeAvailable() {
-		t.Skip("no local Chrome (set WEBX_CHROME_BIN)")
+		t.Skip("no local Chrome (set WEBX_CHROME_BIN, then restart)")
 	}
 }
 
@@ -276,7 +276,6 @@ func TestLightpandaRenders(t *testing.T) {
 	if _, ok := lightpandaBinary(); !ok {
 		t.Skip("lightpanda not installed")
 	}
-	t.Setenv("WEBX_LIGHTPANDA_URL", "")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<html><body><p>hello light</p></body></html>`)
 	}))

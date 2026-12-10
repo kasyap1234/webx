@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -117,7 +116,7 @@ var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 // registry maps provider names to constructors.
 var registry = map[string]func() Provider{
-	"index":   func() Provider { return &localIndex{path: index.DefaultPathEnv()} },
+	"index":   func() Provider { return &localIndex{path: index.ConfiguredPath()} },
 	"ddg":     func() Provider { return &duckduckgo{} },
 	"hn":      func() Provider { return &hackernews{} },
 	"so":      func() Provider { return &stackoverflow{} },
@@ -141,27 +140,6 @@ func Available() []string {
 		names = append(names, name)
 	}
 	return names
-}
-
-func braveKey() string {
-	if k := os.Getenv("WEBX_BRAVE_API_KEY"); k != "" {
-		return k
-	}
-	return os.Getenv("BRAVE_API_KEY")
-}
-
-func mojeekKey() string {
-	if k := os.Getenv("WEBX_MOJEEK_API_KEY"); k != "" {
-		return k
-	}
-	return os.Getenv("MOJEEK_API_KEY")
-}
-
-func kagiToken() string {
-	if k := os.Getenv("WEBX_KAGI_API_TOKEN"); k != "" {
-		return k
-	}
-	return os.Getenv("KAGI_API_TOKEN")
 }
 
 // resolve returns the provider set for a request. Defaults are the free,

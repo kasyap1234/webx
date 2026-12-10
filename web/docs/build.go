@@ -96,7 +96,7 @@ func (s Store) Build(ctx context.Context, src *Source, opt BuildOptions) (*Manif
 		Lib: src.Lib, Version: src.Version, Ecosystem: src.Ecosystem,
 		Sources: append(append([]string{}, src.Roots...), src.Pages...),
 		BuiltAt: time.Now().UTC().Truncate(time.Second), Pages: pages,
-		Embedded: index.SemanticEnabled(), EmbedModel: os.Getenv("WEBX_EMBED_MODEL"),
+		Embedded: index.SemanticEnabled(), EmbedModel: index.EmbedModel(),
 		Bytes: size, SHA256: sum,
 	}
 	if err := s.install(tmp, m); err != nil {

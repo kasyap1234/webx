@@ -3,6 +3,7 @@ package fetch
 import (
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,17 +33,13 @@ func TestLLMMaxTokens(t *testing.T) {
 	if got := llmMaxTokens(); got != 4096 {
 		t.Fatalf("default: got %d want 4096", got)
 	}
-	t.Setenv("WEBX_LLM_MAX_TOKENS", "512")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.MaxTokens = 512 })
 	if got := llmMaxTokens(); got != 512 {
-		t.Fatalf("env override: got %d want 512", got)
+		t.Fatalf("override: got %d want 512", got)
 	}
-	t.Setenv("WEBX_LLM_MAX_TOKENS", "bogus")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.MaxTokens = -5 })
 	if got := llmMaxTokens(); got != 4096 {
-		t.Fatalf("invalid env falls back: got %d want 4096", got)
-	}
-	t.Setenv("WEBX_LLM_MAX_TOKENS", "-5")
-	if got := llmMaxTokens(); got != 4096 {
-		t.Fatalf("negative env falls back: got %d want 4096", got)
+		t.Fatalf("non-positive falls back: got %d want 4096", got)
 	}
 }
 
@@ -50,13 +47,13 @@ func TestLLMTimeout(t *testing.T) {
 	if got := llmTimeout(); got != 120*time.Second {
 		t.Fatalf("default: got %s want 120s", got)
 	}
-	t.Setenv("WEBX_LLM_TIMEOUT", "600")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Timeout = 600 * time.Second })
 	if got := llmTimeout(); got != 600*time.Second {
-		t.Fatalf("env override: got %s want 600s", got)
+		t.Fatalf("override: got %s want 600s", got)
 	}
-	t.Setenv("WEBX_LLM_TIMEOUT", "0")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Timeout = 0 })
 	if got := llmTimeout(); got != 120*time.Second {
-		t.Fatalf("zero env falls back: got %s want 120s", got)
+		t.Fatalf("zero falls back: got %s want 120s", got)
 	}
 }
 
@@ -70,8 +67,7 @@ func TestLLMHealthModelReady(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	t.Setenv("WEBX_LLM_BASE", srv.URL)
-	t.Setenv("WEBX_LLM_MODEL", "test-model")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base, s.LLM.Model = srv.URL, "test-model" })
 	ok, _, note := LLMHealth(context.Background())
 	if !ok || note != "model ready" {
 		t.Fatalf("got ok=%v note=%q want model ready", ok, note)
@@ -85,8 +81,7 @@ func TestLLMHealthModelMissing(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	t.Setenv("WEBX_LLM_BASE", srv.URL)
-	t.Setenv("WEBX_LLM_MODEL", "test-model")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base, s.LLM.Model = srv.URL, "test-model" })
 	ok, _, note := LLMHealth(context.Background())
 	if ok || !strings.Contains(note, "not listed") {
 		t.Fatalf("got ok=%v note=%q want model-not-listed", ok, note)
@@ -94,7 +89,7 @@ func TestLLMHealthModelMissing(t *testing.T) {
 }
 
 func TestLLMHealthUnreachable(t *testing.T) {
-	t.Setenv("WEBX_LLM_BASE", "http://127.0.0.1:1")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base = "http://127.0.0.1:1" })
 	ok, _, note := LLMHealth(context.Background())
 	if ok || !strings.Contains(note, "unreachable") {
 		t.Fatalf("got ok=%v note=%q want unreachable", ok, note)
@@ -116,7 +111,7 @@ func TestLLMChatRetries429ThenSucceeds(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	t.Setenv("WEBX_LLM_BASE", srv.URL)
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base = srv.URL })
 	out, err := LLMChat(context.Background(), "sys", "user", false)
 	if err != nil || out != "ok" {
 		t.Fatalf("got out=%q err=%v", out, err)

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/kasyap1234/webx/internal/cron"
@@ -191,7 +190,7 @@ func (s *Server) RunScheduler(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
-	ttl := jobTTL()
+	ttl := s.opts.JobTTL
 	tick := time.NewTicker(schedulerTick)
 	defer tick.Stop()
 	for n := 0; ; n++ {
@@ -207,15 +206,6 @@ func (s *Server) RunScheduler(ctx context.Context) {
 			}
 		}
 	}
-}
-
-// jobTTL is the finished-job retention horizon: WEBX_JOB_TTL, default a
-// week; "0" disables retention.
-func jobTTL() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv("WEBX_JOB_TTL")); err == nil {
-		return d
-	}
-	return 7 * 24 * time.Hour
 }
 
 func (s *Server) fireDue(ctx context.Context, now time.Time) {

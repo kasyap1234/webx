@@ -31,9 +31,9 @@ const (
 	maxIndexBytes = 16 << 20
 )
 
-// PacksURL honors WEBX_DOCPACKS_URL.
+// PacksURL is Settings.PacksURL, else DefaultPacksURL.
 func PacksURL() string {
-	if u := os.Getenv("WEBX_DOCPACKS_URL"); u != "" {
+	if u := current().PacksURL; u != "" {
 		return strings.TrimRight(u, "/")
 	}
 	return DefaultPacksURL

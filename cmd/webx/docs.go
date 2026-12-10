@@ -12,8 +12,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/kasyap1234/webx/internal/boot"
 	"github.com/kasyap1234/webx/web/docs"
-	"github.com/kasyap1234/webx/web/netguard"
 	"github.com/spf13/cobra"
 )
 
@@ -110,7 +110,7 @@ func (c *docsCLI) buildFlags(cmd *cobra.Command) {
 func (c *docsCLI) buildOptions(logf func(string, ...any)) docs.BuildOptions {
 	return docs.BuildOptions{
 		Limit: c.limit, RatePerSec: c.rate, IgnoreRobots: c.ignoreRobots,
-		Policy: netguard.FromEnv(), Logf: logf,
+		Policy: boot.Policy(cfg), Logf: logf,
 	}
 }
 

@@ -85,7 +85,6 @@ func buildDemo(t *testing.T, store Store, site *httptest.Server, version string)
 }
 
 func TestBuildAndSearchOffline(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "") // lexical-only, no network
 	store := Store{Dir: t.TempDir()}
 	site := newDocsSite(t)
 	m := buildDemo(t, store, site, "1.2.3")
@@ -143,7 +142,6 @@ func TestBuildAndSearchOffline(t *testing.T) {
 }
 
 func TestSearchPrefersNewestVersion(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	store := Store{Dir: t.TempDir()}
 	site := newDocsSite(t)
 	buildDemo(t, store, site, "1.9.0")
@@ -206,7 +204,6 @@ func packServer(t *testing.T, packs []Manifest, from Store, tamper func([]byte) 
 }
 
 func TestPullVerifiesChecksum(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	src := Store{Dir: t.TempDir()}
 	m := buildDemo(t, src, newDocsSite(t), "1.2.3")
 
@@ -265,7 +262,6 @@ func TestPullVerifiesChecksum(t *testing.T) {
 }
 
 func TestSyncPullsThenBuildsThenCaches(t *testing.T) {
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	site := newDocsSite(t)
 	published := Store{Dir: t.TempDir()}
 	m := buildDemo(t, published, site, "1.2.3")

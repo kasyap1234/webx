@@ -12,8 +12,7 @@ import (
 func countingSet(t *testing.T, max int) (*indexSet, *atomic.Int32) {
 	t.Helper()
 	var opens atomic.Int32
-	is := newIndexSet()
-	is.max = max
+	is := newIndexSet(max)
 	is.open = func(path string) (*index.Index, error) {
 		opens.Add(1)
 		return index.Open(filepath.Join(t.TempDir(), "idx.db"))

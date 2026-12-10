@@ -4,7 +4,8 @@
 //
 //	import "github.com/kasyap1234/webx/client"
 //
-//	c := client.New("http://localhost:8080")   // WEBX_API_KEY env is auto-sent
+//	c := client.New("http://localhost:8080")
+//	c.APIKey = "secret" // optional: sent as a Bearer token
 //	doc, err := c.Scrape(ctx, fetch.FetchRequest{URL: "https://example.com"})
 package client
 
@@ -25,8 +26,9 @@ import (
 
 // Client is a thin JSON-over-HTTP wrapper for the serve routes.
 type Client struct {
-	Base string
-	HTTP *http.Client
+	Base   string
+	HTTP   *http.Client
+	APIKey string // optional bearer token, matches serve's auth middleware
 }
 
 func New(base string) *Client {
@@ -66,11 +68,11 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// auth attaches the bearer key when WEBX_API_KEY is set — matches serve's
-// auth middleware so --api just works against a secured server.
+// auth attaches the bearer key when APIKey is set — matches serve's auth
+// middleware so --api just works against a secured server.
 func (c *Client) auth(req *http.Request) {
-	if key := os.Getenv("WEBX_API_KEY"); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
 }
 

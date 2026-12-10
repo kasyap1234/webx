@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -204,7 +203,7 @@ type Result struct {
 // as an error. Cancel ctx to abort; Request.Timeout narrows the deadline.
 func Render(ctx context.Context, req Request) (res *Result, err error) {
 	defer recoverPanic(&err)
-	if base := os.Getenv("WEBX_RENDER_URL"); base != "" {
+	if base := current().URL; base != "" {
 		return renderRemote(ctx, base, req)
 	}
 	return renderLocal(ctx, req)
@@ -212,7 +211,7 @@ func Render(ctx context.Context, req Request) (res *Result, err error) {
 
 // Available reports whether any render backend is configured.
 func Available() bool {
-	if os.Getenv("WEBX_RENDER_URL") != "" {
+	if current().URL != "" {
 		return true
 	}
 	if chromeAvailable() {

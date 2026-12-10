@@ -229,7 +229,7 @@ func IndexFromCC(ctx context.Context, domain string, opts IndexOptions, logf fun
 		opts.Limit = defaultLimit
 	}
 	if opts.DBPath == "" {
-		opts.DBPath = DefaultPathEnv()
+		opts.DBPath = ConfiguredPath()
 	}
 
 	pattern := domain

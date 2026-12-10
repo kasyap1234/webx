@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -67,7 +66,7 @@ func effectiveProxy(proxy string) string {
 	if proxy != "" {
 		return proxy
 	}
-	return os.Getenv("WEBX_PROXY")
+	return current().Proxy
 }
 
 // checkProxy refuses caller-supplied proxies that the operator has not
@@ -76,7 +75,7 @@ func effectiveProxy(proxy string) string {
 // internal host the policy would otherwise forbid. The operator's own
 // WEBX_PROXY is always trusted.
 func checkProxy(p *netguard.Policy, proxy string) error {
-	if p == nil || proxy == "" || proxy == os.Getenv("WEBX_PROXY") {
+	if p == nil || proxy == "" || proxy == current().Proxy {
 		return nil
 	}
 	pu, err := url.Parse(proxy)
@@ -88,7 +87,7 @@ func checkProxy(p *netguard.Policy, proxy string) error {
 	default:
 		return fmt.Errorf("%w: proxy scheme %q", netguard.ErrBlocked, pu.Scheme)
 	}
-	allowed := netguard.SplitCSV(os.Getenv("WEBX_PROXY_ALLOW"))
+	allowed := current().ProxyAllow
 	host := strings.ToLower(pu.Host)
 	if !slices.Contains(allowed, host) && !slices.Contains(allowed, strings.ToLower(pu.Hostname())) {
 		return fmt.Errorf("%w: proxy %s is not in WEBX_PROXY_ALLOW", netguard.ErrBlocked, pu.Host)

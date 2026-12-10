@@ -120,7 +120,7 @@ func legacyTools(d Deps) []*Tool {
 				if err != nil {
 					return "", err
 				}
-				idx, err := index.Open(index.DefaultPathEnv())
+				idx, err := index.Open(index.ConfiguredPath())
 				if err != nil {
 					return "", err
 				}
@@ -192,7 +192,7 @@ func legacyTools(d Deps) []*Tool {
 				if err != nil {
 					return "", err
 				}
-				idx, err := index.Open(index.DefaultPathEnv())
+				idx, err := index.Open(index.ConfiguredPath())
 				if err != nil {
 					return "", err
 				}
@@ -411,7 +411,7 @@ func similar(ctx context.Context, d Deps, c *Call) (string, error) {
 		return "", errRequired("url")
 	}
 	a.Num = orDefault(a.Num, 10)
-	idx, err := index.Open(index.DefaultPathEnv())
+	idx, err := index.Open(index.ConfiguredPath())
 	if err != nil {
 		return "", err
 	}
@@ -459,7 +459,7 @@ func llmsTxt(ctx context.Context, c *Call) (string, error) {
 		return "", errRequired("host")
 	}
 	host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(a.Host, "https://"), "http://"), "/")
-	idx, err := index.Open(index.DefaultPathEnv())
+	idx, err := index.Open(index.ConfiguredPath())
 	if err != nil {
 		return "", err
 	}

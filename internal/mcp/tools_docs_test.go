@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,8 +43,7 @@ func buildTestPack(t *testing.T) {
 }
 
 func TestDocsToolSearchesInstalledPacks(t *testing.T) {
-	t.Setenv("WEBX_DOCS_DIR", t.TempDir())
-	t.Setenv("WEBX_EMBED_MODEL", "")
+	testconf.Set(t, docs.Configure, docs.Settings{Dir: t.TempDir()})
 
 	s := testServer("", stubDeps())
 	tool := s.reg.byName["webx_docs"]

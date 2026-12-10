@@ -3,6 +3,7 @@ package fetch
 import (
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -187,9 +188,6 @@ func TestProximityAndPhraseBeatScatter(t *testing.T) {
 }
 
 func TestQuestionWithoutLLMReturnsNullAnswer(t *testing.T) {
-	t.Setenv("WEBX_LLM_BASE", "")
-	t.Setenv("WEBX_LLM_MODEL", "")
-	t.Setenv("WEBX_LLM_KEY", "")
 	res := AnswerQuestion(context.Background(), hlDoc, "what is the rate limit?", QuestionOptions{})
 	if res.Answer != nil || len(res.Highlights) == 0 {
 		t.Fatalf("want null answer + highlights, got %+v", res)
@@ -211,8 +209,7 @@ func TestQuestionWithLLMCitesHighlights(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"100 requests per minute [1]."}}]}`))
 	}))
 	defer srv.Close()
-	t.Setenv("WEBX_LLM_BASE", srv.URL)
-	t.Setenv("WEBX_LLM_MODEL", "stub")
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base, s.LLM.Model = srv.URL, "stub" })
 	verify := func(answer string, ev map[int]string) ([]int, []int) {
 		if strings.Contains(ev[1], "100 requests") {
 			return []int{1}, nil
@@ -233,7 +230,7 @@ func TestQuestionLLMErrorKeepsHighlights(t *testing.T) {
 		http.Error(w, `{"error":{"message":"nope"}}`, http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	t.Setenv("WEBX_LLM_BASE", srv.URL)
+	testconf.Update(t, Configure, func(s *Settings) { s.LLM.Base = srv.URL })
 	res := AnswerQuestion(context.Background(), hlDoc, "rate limit", QuestionOptions{})
 	if res.Answer != nil || res.AnswerError == "" || len(res.Highlights) == 0 {
 		t.Fatalf("got %+v", res)

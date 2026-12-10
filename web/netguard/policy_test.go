@@ -204,17 +204,3 @@ func TestRedirectChainEndToEnd(t *testing.T) {
 		t.Fatalf("err = %v, want ErrBlocked", err)
 	}
 }
-
-func TestFromEnv(t *testing.T) {
-	t.Setenv("WEBX_BLOCK_PRIVATE", "off")
-	t.Setenv("WEBX_ALLOW_DOMAINS", " A.com , ,b.org")
-	t.Setenv("WEBX_DENY_DOMAINS", "x.io")
-	p := FromEnv()
-	if p.BlockPrivate || len(p.Allow) != 2 || p.Allow[0] != "a.com" || len(p.Deny) != 1 {
-		t.Fatalf("FromEnv = %+v", p)
-	}
-	t.Setenv("WEBX_BLOCK_PRIVATE", "")
-	if !FromEnv().BlockPrivate {
-		t.Fatal("BlockPrivate must default on")
-	}
-}

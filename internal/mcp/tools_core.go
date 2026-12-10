@@ -322,7 +322,7 @@ func runRead(ctx context.Context, d Deps, c *Call) (*ToolResult, error) {
 // maxTokens <= 0 uses the highlights default budget.
 func readPassages(ctx context.Context, doc *fetch.Document, query, question string, maxTokens int) *ToolResult {
 	opts := fetch.HighlightOptions{Budget: maxTokens}
-	if eb := index.EmbedBatchFromEnv(); eb != nil {
+	if eb := index.EmbedBatch(); eb != nil {
 		opts.Embed = eb
 	}
 	var set fetch.HighlightSet

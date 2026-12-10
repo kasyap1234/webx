@@ -77,26 +77,6 @@ func New(o Options) *Server {
 	}
 }
 
-// NewFromEnv builds a Server configured from WEBX_MCP_TOOLS,
-// WEBX_MCP_ORIGINS and WEBX_CORS_ORIGINS.
-func NewFromEnv() *Server {
-	return New(Options{
-		Tools:   os.Getenv("WEBX_MCP_TOOLS"),
-		Origins: splitList(os.Getenv("WEBX_MCP_ORIGINS"), os.Getenv("WEBX_CORS_ORIGINS")),
-	})
-}
-
-func splitList(vals ...string) (out []string) {
-	for _, v := range vals {
-		for _, p := range strings.Split(v, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				out = append(out, p)
-			}
-		}
-	}
-	return out
-}
-
 func (d Deps) withDefaults() Deps {
 	def := DefaultDeps()
 	if d.Search == nil {

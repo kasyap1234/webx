@@ -65,7 +65,7 @@ func IndexDomain(ctx context.Context, rawurl string, opts IndexOptions, logf fun
 		opts.MaxDepth = defaultDepth
 	}
 	if opts.DBPath == "" {
-		opts.DBPath = DefaultPathEnv()
+		opts.DBPath = ConfiguredPath()
 	}
 
 	logf("discovering sitemaps for %s…", base.Host)

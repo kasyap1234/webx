@@ -1,23 +1,24 @@
 package main
 
-// config.go — ~/.webx/config.toml: durable defaults for WEBX_* settings.
+// config.go — `webx config`, `webx init` and the startup config load.
 //
-// The file is a flat key = value list (a TOML subset, so no new dependency).
-// Keys are WEBX_* environment names, case-insensitive, with the WEBX_ prefix
-// optional (`llm_base` == `WEBX_LLM_BASE`). It is loaded once at startup into
-// the process environment; a variable that is already set always wins, so
-// `WEBX_X=1 webx ...` overrides the file.
+// The file format and validation live in internal/config; this file wires
+// them into the CLI. ~/.webx/config.toml is layered under the environment
+// (env wins).
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"text/tabwriter"
 
+	"github.com/kasyap1234/webx/internal/boot"
+	"github.com/kasyap1234/webx/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -53,97 +54,73 @@ const defaultConfig = `# webx configuration — loaded at startup into WEBX_* en
 # mcp_origins = ""                        # extra browser origins allowed on /mcp (loopback always is)
 `
 
-// configPath is $WEBX_CONFIG or ~/.webx/config.toml.
-func configPath() string {
-	if p := os.Getenv("WEBX_CONFIG"); p != "" {
-		return p
-	}
-	home, err := os.UserHomeDir()
+// cfg is the validated configuration of this invocation, set once by run().
+var cfg config.Config
+
+// loadConfig layers the config file under the environment, validates every
+// setting, warns about unknown WEBX_* keys and installs the result into the
+// library packages. A broken file is only warned about (it must not brick
+// the CLI); an invalid value is an error — unless the command is one that
+// must keep working to repair the setup (init, config, version, help).
+func loadConfig(args []string, stderr io.Writer) error {
+	path := config.FilePath(config.OSEnv)
+	file, err := config.ReadFile(path)
 	if err != nil {
-		return ""
+		fmt.Fprintf(stderr, "webx: config %s: %v\n", path, err)
 	}
-	return filepath.Join(home, ".webx", "config.toml")
+	c, err := config.Load(config.Layer(config.OSEnv, file))
+	names := config.EnvNames()
+	for k := range file {
+		names = append(names, k)
+	}
+	for _, w := range boot.Warnings(names) {
+		fmt.Fprintf(stderr, "webx: %s\n", w)
+	}
+	cfg = c
+	if err != nil {
+		if repairCommand(args) {
+			fmt.Fprintf(stderr, "webx: invalid configuration:\n%v\n", err)
+			return nil
+		}
+		return usageErrf("invalid configuration:\n%v", err)
+	}
+	if err := boot.Apply(c); err != nil {
+		return usageErr(err)
+	}
+	return nil
 }
 
-// loadConfigEnv applies the config file to the environment (env wins).
-// Problems are reported as warnings: a broken config must not brick the CLI.
-func loadConfigEnv(warn io.Writer) {
-	path := configPath()
-	if path == "" {
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			fmt.Fprintf(warn, "webx: config %s: %v\n", path, err)
-		}
-		return
-	}
-	defer f.Close()
-	vals, err := parseConfig(f)
-	if err != nil {
-		fmt.Fprintf(warn, "webx: config %s: %v\n", path, err)
-	}
-	for k, v := range vals {
-		if _, set := os.LookupEnv(k); !set {
-			os.Setenv(k, v)
-		}
-	}
-}
-
-// parseConfig reads flat `key = value` lines. Blank lines, # comments and
-// [section] headers are skipped; values may be "quoted" or bare. Returned
-// keys are normalised to WEBX_*; a leading ~/ in values expands to $HOME.
-func parseConfig(r io.Reader) (map[string]string, error) {
-	out := map[string]string{}
-	sc := bufio.NewScanner(r)
-	for n := 1; sc.Scan(); n++ {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || line[0] == '#' || line[0] == '[' {
+// repairCommand reports whether args name a command that must run even with
+// an invalid configuration.
+func repairCommand(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			return out, fmt.Errorf("line %d: expected key = value", n)
-		}
-		key := strings.ToUpper(strings.TrimSpace(k))
-		if !strings.HasPrefix(key, "WEBX_") {
-			key = "WEBX_" + key
-		}
-		out[key] = expandHome(unquote(stripComment(strings.TrimSpace(v))))
+		return slices.Contains([]string{"init", "config", "version", "help", "completion"}, a)
 	}
-	return out, sc.Err()
+	return false
 }
 
-// stripComment drops a trailing `# comment` that follows the value
-// (outside quotes).
-func stripComment(v string) string {
-	if strings.HasPrefix(v, `"`) {
-		if end := strings.Index(v[1:], `"`); end >= 0 {
-			return v[:end+2]
+var configCmd = &cobra.Command{
+	Use:   "config",
+	Short: "Show every WEBX_* setting with its effective value",
+	Long: `config lists every recognised setting — its effective value after layering
+the environment over ~/.webx/config.toml, and its default. Secret values
+(*_KEY, *_TOKEN, *_SECRET) are masked. Use -f json for machine output.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		entries := cfg.Effective()
+		if format == "json" {
+			return printJSON(cmd, entries)
 		}
-		return v
-	}
-	if i := strings.Index(v, " #"); i >= 0 {
-		return strings.TrimSpace(v[:i])
-	}
-	return v
-}
-
-func unquote(v string) string {
-	if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
-		return v[1 : len(v)-1]
-	}
-	return v
-}
-
-func expandHome(v string) string {
-	if rest, ok := strings.CutPrefix(v, "~/"); ok {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "KEY\tVALUE\tDEFAULT")
+		for _, e := range entries {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", e.Name, e.Value, e.Default)
 		}
-	}
-	return v
+		return w.Flush()
+	},
 }
 
 var initForce bool
@@ -156,7 +133,7 @@ overwriting an existing one unless --force) and then probes your search
 providers, so a fresh install ends with a verified setup.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		path := configPath()
+		path := config.FilePath(config.OSEnv)
 		if path == "" {
 			return fmt.Errorf("cannot locate a home directory; set WEBX_CONFIG")
 		}

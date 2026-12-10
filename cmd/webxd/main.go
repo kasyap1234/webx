@@ -14,15 +14,16 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 
+	"github.com/kasyap1234/webx/internal/boot"
+	"github.com/kasyap1234/webx/internal/config"
 	"github.com/kasyap1234/webx/internal/serve"
 	"github.com/kasyap1234/webx/internal/store"
 )
 
 func main() {
-	cfg, err := parseConfig(os.Args[1:], os.Getenv, os.Stderr)
+	d, err := parseConfig(os.Args[1:], config.OSEnv, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
@@ -30,56 +31,51 @@ func main() {
 		fmt.Fprintln(os.Stderr, "webxd:", err)
 		os.Exit(2)
 	}
-	if err := run(cfg); err != nil {
+	for _, w := range boot.Warnings(config.EnvNames()) {
+		fmt.Fprintln(os.Stderr, "webxd:", w)
+	}
+	if err := run(d); err != nil {
 		fmt.Fprintln(os.Stderr, "webxd:", err)
 		os.Exit(1)
 	}
 }
 
-// config is webxd's validated startup configuration. Flags override the
-// WEBXD_* environment, which overrides the defaults.
-type config struct {
+// daemon is webxd's validated startup configuration: the process-level
+// settings (flags over WEBXD_* over defaults) plus the full webx Config that
+// is installed into the library packages.
+type daemon struct {
 	Addr    string
 	Backend string // "pg" | "sqlite"
 	DSN     string
 	Workers int
+	Cfg     config.Config
 }
 
-// parseConfig reads flags (usage goes to out) over env defaults and rejects
-// an unusable combination before anything is opened or bound.
-func parseConfig(args []string, getenv func(string) string, out io.Writer) (config, error) {
-	envOr := func(k, def string) string {
-		if v := getenv(k); v != "" {
-			return v
-		}
-		return def
+// parseConfig loads and validates the whole environment (every bad value is
+// reported at once), then layers flags over it and rejects an unusable
+// combination before anything is opened or bound.
+func parseConfig(args []string, getenv func(string) string, out io.Writer) (daemon, error) {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return daemon{}, fmt.Errorf("invalid configuration:\n%w", err)
 	}
-	workers := 4
-	if v := getenv("WEBXD_WORKERS"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return config{}, fmt.Errorf("WEBXD_WORKERS=%q: not an integer", v)
-		}
-		workers = n
-	}
-
-	var c config
+	d := daemon{Cfg: cfg}
 	fs := flag.NewFlagSet("webxd", flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.StringVar(&c.Addr, "addr", envOr("WEBXD_ADDR", ":8080"), "listen address")
-	fs.StringVar(&c.Backend, "store", envOr("WEBXD_STORE", "pg"), "job store: pg|sqlite")
-	fs.StringVar(&c.DSN, "dsn", getenv("WEBXD_DSN"), "postgres://… or sqlite file path")
-	fs.IntVar(&c.Workers, "workers", workers, "job workers")
+	fs.StringVar(&d.Addr, "addr", cfg.Jobs.Addr, "listen address")
+	fs.StringVar(&d.Backend, "store", cfg.Jobs.Store, "job store: pg|sqlite")
+	fs.StringVar(&d.DSN, "dsn", cfg.Jobs.DSN, "postgres://... or sqlite file path")
+	fs.IntVar(&d.Workers, "workers", cfg.Jobs.Workers, "job workers")
 	if err := fs.Parse(args); err != nil {
-		return config{}, err
+		return daemon{}, err
 	}
 	if fs.NArg() > 0 {
-		return config{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return daemon{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	return c, c.validate()
+	return d, d.validate()
 }
 
-func (c *config) validate() error {
+func (c *daemon) validate() error {
 	switch c.Backend {
 	case "pg", "postgres":
 		c.Backend = "pg"
@@ -99,7 +95,10 @@ func (c *config) validate() error {
 	return nil
 }
 
-func run(cfg config) error {
+func run(cfg daemon) error {
+	if err := boot.Apply(cfg.Cfg); err != nil {
+		return err
+	}
 	st, err := openStore(cfg)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -112,10 +111,10 @@ func run(cfg config) error {
 	defer stop()
 
 	fmt.Fprintf(os.Stderr, "webxd listening on %s (store=%s workers=%d)\n", cfg.Addr, cfg.Backend, cfg.Workers)
-	return serve.New(st).Run(ctx, cfg.Addr, cfg.Workers)
+	return serve.New(st, boot.ServeOptions(cfg.Cfg)).Run(ctx, cfg.Addr, cfg.Workers)
 }
 
-func openStore(cfg config) (store.Store, error) {
+func openStore(cfg daemon) (store.Store, error) {
 	if cfg.Backend == "sqlite" {
 		return store.OpenSQLite(cfg.DSN)
 	}

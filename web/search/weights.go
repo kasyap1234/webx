@@ -9,11 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// WeightsEnv names the JSON file holding learned fusion weights. When the
-// variable is unset (or the file is missing/invalid) the hand-tuned defaults
-// below stay in force, so a bad weights file can never break search.
-const WeightsEnv = "WEBX_SEARCH_WEIGHTS"
-
 // Weights are the tunable knobs of fusion. Defaults are the hand-tuned
 // values; `eval.Fit` learns replacements by coordinate ascent on MRR.
 type Weights struct {
@@ -84,27 +79,21 @@ var (
 )
 
 // ActiveWeights returns the weights fusion currently uses: whatever
-// SetWeights installed, else the WEBX_SEARCH_WEIGHTS file, else defaults.
+// SetWeights installed, else the hand-tuned defaults.
 // The returned value must be treated as read-only.
 func ActiveWeights() *Weights {
 	if w := activeW.Load(); w != nil {
 		return w
 	}
 	weightsOne.Do(func() {
-		w := DefaultWeights()
-		if p := os.Getenv(WeightsEnv); p != "" {
-			if loaded, err := LoadWeights(p); err == nil {
-				w = loaded
-			}
-		}
-		activeW.CompareAndSwap(nil, w)
+		activeW.CompareAndSwap(nil, DefaultWeights())
 	})
 	return activeW.Load()
 }
 
 // SetWeights installs w process-wide (nil installs the hand-tuned defaults).
 func SetWeights(w *Weights) {
-	weightsOne.Do(func() {}) // an explicit choice beats the env file
+	weightsOne.Do(func() {}) // an explicit choice beats the lazy default
 	if w == nil {
 		w = DefaultWeights()
 	}

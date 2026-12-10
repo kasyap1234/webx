@@ -60,9 +60,9 @@ func DefaultPath() string {
 	return filepath.Join(home, ".webx", "index.db")
 }
 
-// DefaultPathEnv honors WEBX_INDEX_DB overrides.
-func DefaultPathEnv() string {
-	if p := os.Getenv("WEBX_INDEX_DB"); p != "" {
+// ConfiguredPath is Settings.DB, else DefaultPath.
+func ConfiguredPath() string {
+	if p := current().DB; p != "" {
 		return p
 	}
 	return DefaultPath()
@@ -78,12 +78,12 @@ func Exists(path string) bool {
 var collNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 // PathFor resolves a named collection to its index file — "" means the
-// default corpus (WEBX_INDEX_DB or ~/.webx/index.db); "docs" maps to
+// default corpus (Settings.DB or ~/.webx/index.db); "docs" maps to
 // ~/.webx/index-docs.db alongside it. Invalid names fall back to the
 // default so a flag typo can't write somewhere unexpected.
 func PathFor(collection string) string {
 	if collection == "" || !collNameRe.MatchString(collection) {
-		return DefaultPathEnv()
+		return ConfiguredPath()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -106,7 +106,7 @@ func Open(path string) (*Index, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
-	idx := &Index{db: db, path: path, emb: embedFromEnv(), writeCh: make(chan writeReq, 256)}
+	idx := &Index{db: db, path: path, emb: newEmbedder(), writeCh: make(chan writeReq, 256)}
 	idx.eq.init()
 	if err := idx.prepare(ctx); err != nil {
 		db.Close()

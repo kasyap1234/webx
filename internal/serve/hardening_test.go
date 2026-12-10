@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/kasyap1234/webx/internal/store"
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 const (
@@ -29,9 +32,8 @@ type tenantEnv struct {
 
 func newTenantEnv(t *testing.T) *tenantEnv {
 	t.Helper()
-	t.Setenv("WEBX_API_KEY", "master")
 	st := mustStore(t)
-	srv := newServer(t, st)
+	srv := newServerWith(t, st, Options{APIKey: "master"})
 	return &tenantEnv{srv: srv, h: srv.Handler(), st: st}
 }
 
@@ -282,7 +284,6 @@ func (brokenKeys) ListKeys(context.Context) ([]*store.APIKey, error) {
 }
 
 func TestAuthFailsClosedOnStoreError(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "")
 	h := newServer(t, brokenKeys{mustStore(t)}).Handler()
 	code, _ := doJSON(t, h, "POST", "/scrape", `{"url":"`+publicSeed+`"}`, "")
 	if code != http.StatusUnauthorized {
@@ -291,7 +292,6 @@ func TestAuthFailsClosedOnStoreError(t *testing.T) {
 }
 
 func TestOpenServerStaysOpen(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "")
 	h := newServer(t, mustStore(t)).Handler()
 	if code, _ := doJSON(t, h, "GET", "/license", "", ""); code == http.StatusUnauthorized {
 		t.Fatal("server with no credentials configured demanded auth")
@@ -342,9 +342,7 @@ func TestMetricsAuthAndRouteLabels(t *testing.T) {
 }
 
 func TestMetricsPublicOptIn(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "master")
-	t.Setenv("WEBX_METRICS_PUBLIC", "1")
-	h := newServer(t, mustStore(t)).Handler()
+	h := newServerWith(t, mustStore(t), Options{APIKey: "master", MetricsPublic: true}).Handler()
 	if code, _ := doJSON(t, h, "GET", "/metrics", "", ""); code != 200 {
 		t.Fatalf("public metrics = %d", code)
 	}
@@ -359,11 +357,11 @@ func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
 		}
 		return r
 	}
-	none := parseProxyTrust("")
+	none := parseProxyTrust(nil)
 	if got := none.clientIP(req("198.51.100.9:1234", "1.2.3.4")); got != "198.51.100.9" {
 		t.Fatalf("spoofed XFF honoured with no trusted proxies: %s", got)
 	}
-	trusted := parseProxyTrust("10.0.0.0/8, 192.0.2.1")
+	trusted := parseProxyTrust([]string{"10.0.0.0/8", "192.0.2.1"})
 	if got := trusted.clientIP(req("10.1.1.1:80", "6.6.6.6, 203.0.113.7, 10.2.2.2")); got != "203.0.113.7" {
 		t.Fatalf("got %s, want the first untrusted hop from the right", got)
 	}
@@ -373,7 +371,7 @@ func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
 }
 
 func TestConcurrencyLimitFollowsPatch(t *testing.T) {
-	c := newConcLimits()
+	c := newConcLimits(0)
 	k := &store.APIKey{ID: "k", Concurrency: 1}
 	rel, ok := c.acquire(k)
 	if !ok {
@@ -469,7 +467,6 @@ func TestKeysetPaginationOverHTTP(t *testing.T) {
 }
 
 func TestStoreBackedHandlersReturn503WithoutStore(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "")
 	mux := newServer(t, nil).Mux
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/jobs"}, {"GET", "/crawl/x"}, {"GET", "/crawl/x/events"}, {"GET", "/crawl/x/errors"},
@@ -581,7 +578,6 @@ func TestLedgerDrainsOnClose(t *testing.T) {
 }
 
 func TestWebhookSignedWithTimestampAndNeverFollowsRedirects(t *testing.T) {
-	t.Setenv("WEBX_BLOCK_PRIVATE", "0") // the receiver is a loopback httptest server
 	var hits, internal atomic.Int64
 	var gotTS, gotSig string
 	var gotBody []byte
@@ -601,7 +597,7 @@ func TestWebhookSignedWithTimestampAndNeverFollowsRedirects(t *testing.T) {
 	defer recv.Close()
 
 	st := mustStore(t)
-	s := newServer(t, st)
+	s := newServerWith(t, st, Options{Policy: &netguard.Policy{}}) // the receiver is a loopback httptest server
 	st.CreateJob(context.Background(), &store.Job{ID: "j", Kind: "crawl"})
 	s.hooks.Fire(recv.URL+"/ok", "j", "s3cret")
 	s.hooks.Fire(recv.URL+"/redirect", "j", "s3cret")
@@ -627,7 +623,7 @@ func TestRedactParamsHidesSecrets(t *testing.T) {
 }
 
 func TestChangeTrackReadsAndWritesSameKey(t *testing.T) {
-	t.Setenv("WEBX_INDEX_DB", t.TempDir()+"/idx.db")
+	testconf.Set(t, index.Configure, index.Settings{DB: t.TempDir() + "/idx.db"})
 	s := newServer(t, nil)
 	doc := &fetch.Document{URL: "http://a/x", FinalURL: "https://a/x/", Title: "t", Markdown: "one"}
 	if got := s.changeTrack(httptest.NewRequest("POST", "/scrape", nil), doc)["change_status"]; got != "new" {

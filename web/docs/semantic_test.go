@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
+	"github.com/kasyap1234/webx/web/index"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,8 +35,7 @@ func TestSemanticPackSearch(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
 	t.Cleanup(embed.Close)
-	t.Setenv("WEBX_EMBED_MODEL", "stub")
-	t.Setenv("WEBX_EMBED_BASE", embed.URL)
+	testconf.Set(t, index.Configure, index.Settings{EmbedModel: "stub", EmbedBase: embed.URL})
 
 	store := Store{Dir: t.TempDir()}
 	m := buildDemo(t, store, newDocsSite(t), "1.0.0")

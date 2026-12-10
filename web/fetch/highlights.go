@@ -42,7 +42,7 @@ type HighlightSet struct {
 	TokenStats
 }
 
-// EmbedFunc embeds a batch of texts; wire index.EmbedBatchFromEnv here.
+// EmbedFunc embeds a batch of texts; wire index.EmbedBatch here.
 type EmbedFunc func(ctx context.Context, texts []string) ([][]float32, error)
 
 // HighlightOptions tunes a highlights read.

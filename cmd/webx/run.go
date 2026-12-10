@@ -31,7 +31,9 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 // cancel the context every command receives, so in-flight fetches and
 // crawls stop; a second signal kills the process outright.
 func run(args []string, stdout, stderr io.Writer) int {
-	loadConfigEnv(stderr)
+	if err := loadConfig(args, stderr); err != nil {
+		return writeError(stderr, wantsJSON(args), err)
+	}
 	stampVersion()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -67,7 +69,7 @@ var apiCommands = []string{"scrape", "search", "crawl", "batch", "jobs", "cancel
 
 // localOnlyMeta commands never talk to a server, so --api is irrelevant (and
 // silent) for them.
-var localOnlyMeta = []string{"version", "init", "help", "completion", "skill", "mcp", "serve", "docs"}
+var localOnlyMeta = []string{"version", "init", "help", "completion", "skill", "mcp", "serve", "docs", "config"}
 
 func apiCommandsHelp() string { return strings.Join(apiCommands, "/") }
 
@@ -81,7 +83,7 @@ func preRun(cmd *cobra.Command, _ []string) error {
 
 	explicit := cmd.Flags().Changed("api")
 	if apiURL == "" {
-		apiURL = os.Getenv("WEBX_API_URL")
+		apiURL = cfg.Server.APIURL
 	}
 	name := cmd.Name()
 	if apiURL == "" || slices.Contains(apiCommands, name) || slices.Contains(localOnlyMeta, name) {

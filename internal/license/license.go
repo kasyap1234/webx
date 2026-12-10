@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -64,17 +65,30 @@ func (l *License) claimsView() []byte {
 // lever Dagu uses.
 const FreeMaxKeys = 3
 
-// pubKey resolves the verifier lazily — env override must be readable at
-// Parse time, not package-init time, or WEBX_LICENSE_PUBKEY can't be set
-// by tests/in-process embedders that missed init.
-var pubKey = resolvePubKey
+// pubKeyOverride replaces the embedded verifier key when set — the
+// WEBX_LICENSE_PUBKEY escape hatch for dev builds and tests, installed by the
+// host program via SetPublicKey (this package never reads the environment).
+var pubKeyOverride atomic.Pointer[ed25519.PublicKey]
 
-// resolvePubKey reads WEBX_LICENSE_PUBKEY, falling back to the embedded key.
-func resolvePubKey() ed25519.PublicKey {
-	if v := os.Getenv("WEBX_LICENSE_PUBKEY"); v != "" {
-		if b, err := base64.StdEncoding.DecodeString(v); err == nil && len(b) == ed25519.PublicKeySize {
-			return b
-		}
+// SetPublicKey installs key as the verifier key (nil restores the embedded
+// one) and returns the previous override so tests can restore it. A key of
+// the wrong size is ignored.
+func SetPublicKey(key ed25519.PublicKey) (prev ed25519.PublicKey) {
+	if p := pubKeyOverride.Load(); p != nil {
+		prev = *p
+	}
+	if len(key) != ed25519.PublicKeySize {
+		pubKeyOverride.Store(nil)
+		return prev
+	}
+	pubKeyOverride.Store(&key)
+	return prev
+}
+
+// pubKey returns the override, else the embedded key.
+func pubKey() ed25519.PublicKey {
+	if p := pubKeyOverride.Load(); p != nil {
+		return *p
 	}
 	b, _ := base64.StdEncoding.DecodeString(embeddedPubKey)
 	return b
@@ -94,15 +108,16 @@ func Load(path string) (*License, error) {
 	return Parse(raw)
 }
 
-// LoadEnv resolves the license from WEBX_LICENSE (path or inline JSON),
-// falling back to the well-known path ~/.webx/license.json that
-// `webx license install` writes. No license → (nil, nil) — free tier.
-func LoadEnv() (*License, error) {
-	if v := os.Getenv("WEBX_LICENSE"); v != "" {
-		if st, err := os.Stat(v); err == nil && !st.IsDir() {
-			return Load(v)
+// Resolve loads the license named by spec (a file path or inline JSON — the
+// WEBX_LICENSE setting), falling back to the well-known path
+// ~/.webx/license.json that `webx license install` writes when spec is
+// empty. No license → (nil, nil) — free tier.
+func Resolve(spec string) (*License, error) {
+	if spec != "" {
+		if st, err := os.Stat(spec); err == nil && !st.IsDir() {
+			return Load(spec)
 		}
-		return Parse([]byte(v))
+		return Parse([]byte(spec))
 	}
 	if p := DefaultPath(); p != "" {
 		if _, err := os.Stat(p); err == nil {

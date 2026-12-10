@@ -18,10 +18,10 @@ import (
 // Handler returns the full request chain around the mux.
 func (s *Server) Handler() http.Handler {
 	g := &gate{
-		s: s, rl: newRateLimiter(rateRPM()), cors: corsFromEnv(),
+		s: s, rl: newRateLimiter(s.opts.RateRPM), cors: newCORS(s.opts.CORSOrigins),
 		open: map[string]bool{"/health": true, "/ready": true, "/version": true},
 	}
-	if s.metricsPublic {
+	if s.opts.MetricsPublic {
 		g.open["/metrics"] = true
 	}
 	return g

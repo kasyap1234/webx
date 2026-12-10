@@ -2,6 +2,7 @@ package eval
 
 import (
 	"context"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"testing"
 )
 
@@ -83,8 +84,6 @@ func TestRunCite(t *testing.T) {
 }
 
 func TestEnginesForSkipsMissingKeys(t *testing.T) {
-	t.Setenv("EXA_API_KEY", "")
-	t.Setenv("TAVILY_API_KEY", "")
 	eng, skipped := EnginesFor([]string{"exa", "tavily", "firecrawl", "bogus"})
 	if len(eng) != 1 || eng[0].Name() != "firecrawl" { // firecrawl has a default base, no key needed
 		t.Fatalf("engines: %v", eng)
@@ -97,8 +96,7 @@ func TestEnginesForSkipsMissingKeys(t *testing.T) {
 // Firecrawl needs no key when pointed at a self-hosted base — make sure the
 // engine still works unauthenticated.
 func TestFirecrawlNoKey(t *testing.T) {
-	t.Setenv("FIRECRAWL_BASE_URL", "http://localhost:39999")
-	t.Setenv("FIRECRAWL_API_KEY", "")
+	testconf.Set(t, Configure, Settings{FirecrawlBase: "http://localhost:39999"})
 	e := firecrawlEngine()
 	if e == nil {
 		t.Fatal("firecrawl engine should exist without a key (self-hostable)")

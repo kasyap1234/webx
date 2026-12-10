@@ -4,11 +4,9 @@ package serve
 // caps, and trusted-proxy aware client IP resolution.
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +21,9 @@ import (
 // no one, so a spoofed header can never choose its own rate-limit bucket.
 type proxyTrust []netip.Prefix
 
-func parseProxyTrust(csv string) proxyTrust {
+func parseProxyTrust(items []string) proxyTrust {
 	var out proxyTrust
-	for _, item := range splitCSV(csv) {
+	for _, item := range items {
 		if p, err := netip.ParsePrefix(item); err == nil {
 			out = append(out, p)
 		} else if a, err := netip.ParseAddr(item); err == nil {
@@ -71,25 +69,6 @@ func (t proxyTrust) clientIP(r *http.Request) string {
 }
 
 // ── token bucket ─────────────────────────────────────────────────────────
-
-// rateRPM reads WEBX_RATE_RPM; 0 → 240 (a generous single-tenant default —
-// the knob exists so deploys can tighten it, not to throttle dev work).
-func rateRPM() int {
-	if n := envInt("WEBX_RATE_RPM", 0); n > 0 {
-		return n
-	}
-	return 240
-}
-
-func envInt(name string, def int) int {
-	if v := os.Getenv(name); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
-			return n
-		}
-	}
-	return def
-}
 
 // rateLimiter is a per-key token bucket — one refill of `perMin` tokens per
 // minute. Buckets for quiet IPs are reaped lazily on each request sweep.
@@ -147,7 +126,7 @@ func (rl *rateLimiter) allow(key string, rpm int) bool {
 
 // ── concurrency ──────────────────────────────────────────────────────────
 
-// concLimits bounds in-flight requests — globally via WEBX_MAX_CONCURRENCY
+// concLimits bounds in-flight requests — globally via Options.MaxConcurrency
 // and per-key via key.Concurrency. The per-key limit is read from the key
 // on every acquire, so a PATCH takes effect immediately.
 type concLimits struct {
@@ -156,9 +135,9 @@ type concLimits struct {
 	inflight map[string]int
 }
 
-func newConcLimits() *concLimits {
+func newConcLimits(globalMax int) *concLimits {
 	c := &concLimits{inflight: map[string]int{}}
-	if n := envInt("WEBX_MAX_CONCURRENCY", 0); n > 0 {
+	if n := globalMax; n > 0 {
 		c.global = make(chan struct{}, n)
 	}
 	return c

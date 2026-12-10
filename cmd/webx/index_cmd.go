@@ -9,7 +9,6 @@ import (
 	"github.com/kasyap1234/webx/web/search"
 	"github.com/spf13/cobra"
 	"net/url"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -488,7 +487,7 @@ func runWatch(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(out, "%s  CHANGED  +%d −%d lines\n", ts, a, rm)
 			if wExec != "" {
 				c := exec.Command("sh", "-c", wExec)
-				c.Env = append(os.Environ(),
+				c.Env = append(c.Environ(),
 					"WEBX_CHANGED_URL="+target,
 					fmt.Sprintf("WEBX_ADDED=%d", a),
 					fmt.Sprintf("WEBX_REMOVED=%d", rm))

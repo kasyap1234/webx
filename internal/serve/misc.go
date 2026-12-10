@@ -80,7 +80,7 @@ func (s *Server) licenseInfo(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"success":  true,
 		"tier":     l.TierName(),
-		"upgrade":  upgradeURL(),
+		"upgrade":  s.opts.UpgradeURL,
 		"features": []string{},
 	}
 	if l != nil {

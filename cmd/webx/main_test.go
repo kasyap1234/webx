@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +43,8 @@ func TestLicenseRoundTrip(t *testing.T) {
 	}
 	// Point the verifier at the throwaway key's public half.
 	pub := ed25519.PrivateKey(priv).Public().(ed25519.PublicKey)
-	t.Setenv("WEBX_LICENSE_PUBKEY", base64.StdEncoding.EncodeToString(pub))
+	prev := license.SetPublicKey(pub)
+	t.Cleanup(func() { license.SetPublicKey(prev) })
 
 	if err := runLicense(cmd, []string{"gen"}); err != nil {
 		t.Fatalf("gen: %v", err)

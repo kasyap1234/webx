@@ -173,7 +173,6 @@ func TestIndexStatusJSONContract(t *testing.T) {
 
 func TestIndexFlushWithoutEmbedderIsNoop(t *testing.T) {
 	home := isolate(t)
-	t.Setenv("WEBX_EMBED_MODEL", "")
 	db := filepath.Join(home, "x.db")
 	seedIndex(t, db, index.Page{URL: "https://a.test/1", Title: "A", Body: "alpha"})
 

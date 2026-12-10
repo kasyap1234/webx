@@ -8,9 +8,7 @@ package serve
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -37,18 +35,18 @@ const shutdownGrace = 30 * time.Second
 
 // Server exposes the toolkit over HTTP.
 type Server struct {
-	Mux           *http.ServeMux
-	store         store.Store
-	guard         *TargetGuard
-	license       *license.License
-	auth          *authenticator
-	ledger        *ledger // nil without a store
-	conc          *concLimits
-	proxies       proxyTrust
-	metricsPublic bool
-	indexes       *indexSet
-	hooks         *webhookSender
-	workers       sync.WaitGroup // job workers + scheduler
+	Mux     *http.ServeMux
+	store   store.Store
+	opts    Options // resolved: defaults applied
+	guard   *TargetGuard
+	license *license.License
+	auth    *authenticator
+	ledger  *ledger // nil without a store
+	conc    *concLimits
+	proxies proxyTrust
+	indexes *indexSet
+	hooks   *webhookSender
+	workers sync.WaitGroup // job workers + scheduler
 }
 
 // indexFor leases the page index of the request's tenant; call done when the
@@ -59,16 +57,12 @@ func (s *Server) indexFor(r *http.Request) (idx *index.Index, done func()) {
 
 // New builds the route table. st may be nil — async job endpoints then
 // return 503; the stateless routes (scrape/search/map/extract) still work.
-func New(st store.Store) *Server {
-	lic, err := license.LoadEnv()
-	if err != nil {
-		slog.Warn("webx: license rejected (running free tier)", "err", err)
-	}
+func New(st store.Store, opts Options) *Server {
+	o := opts.resolve()
 	s := &Server{
-		Mux: http.NewServeMux(), store: st, guard: NewTargetGuard(), license: lic,
-		auth: newAuthenticator(st, os.Getenv("WEBX_API_KEY")), conc: newConcLimits(),
-		proxies:       parseProxyTrust(os.Getenv("WEBX_TRUSTED_PROXIES")),
-		metricsPublic: metricsPublic(), indexes: newIndexSet(),
+		Mux: http.NewServeMux(), store: st, opts: o, guard: NewTargetGuard(o.Policy), license: o.License,
+		auth: newAuthenticator(st, o.APIKey), conc: newConcLimits(o.MaxConcurrency),
+		proxies: parseProxyTrust(o.TrustedProxies), indexes: newIndexSet(o.TenantIndexMax),
 	}
 	s.hooks = newWebhookSender(s)
 	if st != nil {
@@ -157,7 +151,7 @@ func (s *Server) routeTable() []route {
 
 	// MCP streamable HTTP transport: the same tools as the stdio server,
 	// exposed for remote agents.
-	return append(t, route{"/mcp", mcp.StreamableHandler()})
+	return append(t, route{"/mcp", mcp.StreamableHandler(s.opts.MCP)})
 }
 
 // Run serves addr with the full production lifecycle: job workers and the

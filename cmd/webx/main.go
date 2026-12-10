@@ -25,7 +25,9 @@ func apiClient() *client.Client {
 	if apiURL == "" {
 		return nil
 	}
-	return client.New(apiURL)
+	c := client.New(apiURL)
+	c.APIKey = cfg.Server.APIKey
+	return c
 }
 func init() {
 	scrapeCmd.Flags().IntVar(&maxChars, "max-chars", 0, "truncate markdown to N chars (0 = no limit)")
@@ -225,7 +227,7 @@ func init() {
 	rootCmd.AddCommand(versionCmd, initCmd, scrapeCmd, searchCmd, indexCmd, queryCmd, mapCmd, askCmd,
 		mcpCmd, evalCmd, doctorCmd, seedCmd, crawlCmd, extractCmd, diffCmd, serveCmd,
 		jobsCmd, cancelCmd, batchCmd, researchCmd, similarCmd, watchCmd, verifyCmd, skillCmd, llmsCmd,
-		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd, newDocsCmd())
+		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd, configCmd, newDocsCmd())
 	// Errors print `Error: <msg>` only — a 38-flag usage dump after every
 	// failed fetch is noise for the agents this tool is built for.
 	for _, c := range rootCmd.Commands() {

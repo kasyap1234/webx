@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -145,7 +144,7 @@ func markdownFrom(payload []byte, fields ...string) string {
 type exa struct{ key string }
 
 func exaEngine() Engine {
-	k := os.Getenv("EXA_API_KEY")
+	k := current().ExaKey
 	if k == "" {
 		return nil
 	}
@@ -176,7 +175,7 @@ func (e *exa) Extract(ctx context.Context, u string) (string, error) {
 type tavily struct{ key string }
 
 func tavilyEngine() Engine {
-	k := os.Getenv("TAVILY_API_KEY")
+	k := current().TavilyKey
 	if k == "" {
 		return nil
 	}
@@ -209,11 +208,11 @@ func (e *tavily) Extract(ctx context.Context, u string) (string, error) {
 type fcrawl struct{ key, base string }
 
 func firecrawlEngine() Engine {
-	base := strings.TrimSuffix(os.Getenv("FIRECRAWL_BASE_URL"), "/")
+	base := strings.TrimSuffix(current().FirecrawlBase, "/")
 	if base == "" {
 		base = "https://api.firecrawl.dev"
 	}
-	return &fcrawl{key: os.Getenv("FIRECRAWL_API_KEY"), base: base}
+	return &fcrawl{key: current().FirecrawlKey, base: base}
 }
 
 func (e *fcrawl) Name() string { return "firecrawl" }

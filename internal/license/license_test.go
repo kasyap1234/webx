@@ -3,17 +3,16 @@ package license
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"testing"
 	"time"
 )
 
-// withPubKey points the lazy verifier at a throwaway test key — the env
-// override is read at Parse time, so Setenv alone does it.
+// withPubKey points the verifier at a throwaway test key until t finishes.
 func withPubKey(t *testing.T, pub ed25519.PublicKey) {
 	t.Helper()
-	t.Setenv("WEBX_LICENSE_PUBKEY", base64.StdEncoding.EncodeToString(pub))
+	prev := SetPublicKey(pub)
+	t.Cleanup(func() { SetPublicKey(prev) })
 }
 
 func TestRoundTrip(t *testing.T) {
