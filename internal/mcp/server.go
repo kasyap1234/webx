@@ -146,11 +146,18 @@ func (ss *session) negotiated(v string) {
 }
 
 // begin registers a request so a later notifications/cancelled can find it.
-func (ss *session) begin(parent context.Context, id json.RawMessage) (context.Context, *inflightReq, func()) {
-	ctx, cancel := context.WithCancel(parent)
-	inf := &inflightReq{cancel: cancel}
+// ok is false when a request with the same id is already in flight: ids
+// must be unique per session, and sharing one would let either request's
+// cancel or completion hit the other.
+func (ss *session) begin(parent context.Context, id json.RawMessage) (ctx context.Context, inf *inflightReq, done func(), ok bool) {
 	key := string(bytes.TrimSpace(id))
 	ss.mu.Lock()
+	if _, dup := ss.inflight[key]; dup {
+		ss.mu.Unlock()
+		return nil, nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	inf = &inflightReq{cancel: cancel}
 	ss.inflight[key] = inf
 	ss.mu.Unlock()
 	return ctx, inf, func() {
@@ -158,7 +165,7 @@ func (ss *session) begin(parent context.Context, id json.RawMessage) (context.Co
 		delete(ss.inflight, key)
 		ss.mu.Unlock()
 		cancel()
-	}
+	}, true
 }
 
 // notification handles a client→server notification. Only cancellation has

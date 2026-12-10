@@ -130,22 +130,42 @@ func gather(ctx context.Context, req Request, providers []Provider) gathered {
 	for i, p := range providers {
 		pending[i] = p.Name()
 	}
+	collect(ctx, ch, pending, &g)
+	return g
+}
+
+// collect folds provider outcomes into g until none are pending or ctx ends,
+// then marks the stragglers as timed out.
+func collect(ctx context.Context, ch <-chan outcome, pending map[int]string, g *gathered) {
+	record := func(o outcome) {
+		delete(pending, o.idx)
+		g.ms[o.name] = o.ms
+		if o.err != nil {
+			g.errs[o.name] = o.err.Error()
+		} else if len(o.results) > 0 {
+			g.lists[o.name] = o.results
+		}
+	}
 	for len(pending) > 0 {
 		select {
 		case o := <-ch:
-			delete(pending, o.idx)
-			g.ms[o.name] = o.ms
-			if o.err != nil {
-				g.errs[o.name] = o.err.Error()
-			} else if len(o.results) > 0 {
-				g.lists[o.name] = o.results
-			}
+			record(o)
 		case <-ctx.Done():
+			// select picks at random when both are ready: take what has
+			// already arrived before calling the rest timed out.
+		drain:
+			for len(pending) > 0 {
+				select {
+				case o := <-ch:
+					record(o)
+				default:
+					break drain
+				}
+			}
 			for _, name := range pending {
 				g.errs[name] = "timeout: no response before the search deadline"
 			}
 			clear(pending)
 		}
 	}
-	return g
 }

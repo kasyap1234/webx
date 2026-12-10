@@ -9,7 +9,7 @@ export const b64 = (b) => btoa(String.fromCharCode(...b));
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 // Length-independent constant-time compare for ASCII digests.
-const eq = (a, b) => {
+export const eq = (a, b) => {
 	let r = a.length ^ b.length;
 	for (let i = 0; i < Math.max(a.length, b.length); i++) {
 		r |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
