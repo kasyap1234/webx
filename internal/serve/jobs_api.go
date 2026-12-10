@@ -419,10 +419,12 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	out := make([]*store.Job, 0, len(js))
 	for _, j := range js {
 		j.Params = redactParams(j.Params)
+		out = append(out, j)
 	}
-	writeJSON(w, map[string]any{"success": true, "jobs": js})
+	writeJSON(w, map[string]any{"success": true, "jobs": out})
 }
 
 // redactParams blanks secret-bearing params (webhook HMAC key, cookies).
