@@ -2,9 +2,36 @@ package fetch
 
 import (
 	"fmt"
+	"iter"
 	"regexp"
 	"strings"
 )
+
+// linesOf yields md's lines without their terminating "\n". strings.Lines
+// keeps the terminator, and re-appending "\n" per line doubled every
+// newline in the output — splitting GFM tables and double-spacing code.
+func linesOf(md string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for line := range strings.Lines(md) {
+			if !yield(strings.TrimSuffix(line, "\n")) {
+				return
+			}
+		}
+	}
+}
+
+// isFenceLine reports whether line opens or closes a fenced code block
+// (``` or ~~~).
+func isFenceLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")
+}
+
+// writeLine appends line plus exactly one newline.
+func writeLine(b *strings.Builder, line string) {
+	b.WriteString(line)
+	b.WriteByte('\n')
+}
 
 // dataURIRe matches markdown images whose target is a data: URI — inline
 // base64 is pure token waste for agents (and often megabytes of it).
@@ -23,14 +50,14 @@ func stripHTMLComments(md string) string {
 	var b strings.Builder
 	b.Grow(len(md))
 	inFence, inComment := false, false
-	for line := range strings.Lines(md) {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+	for line := range linesOf(md) {
+		if isFenceLine(line) {
 			inFence = !inFence
-			b.WriteString(line + "\n")
+			writeLine(&b, line)
 			continue
 		}
 		if inFence {
-			b.WriteString(line + "\n")
+			writeLine(&b, line)
 			continue
 		}
 		for {
@@ -49,7 +76,7 @@ func stripHTMLComments(md string) string {
 			}
 			line, inComment = line[:i]+line[i+4:], true
 		}
-		b.WriteString(line + "\n")
+		writeLine(&b, line)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -76,15 +103,15 @@ func stripLinkClusters(md string) string {
 	b.Grow(len(md))
 	inFence := false
 	blanks := 0
-	for line := range strings.Lines(md) {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+	for line := range linesOf(md) {
+		if isFenceLine(line) {
 			inFence = !inFence
 			blanks = 0
-			b.WriteString(line + "\n")
+			writeLine(&b, line)
 			continue
 		}
 		if inFence {
-			b.WriteString(line + "\n")
+			writeLine(&b, line)
 			continue
 		}
 		line = footnoteRe.ReplaceAllString(line, "")
@@ -100,7 +127,7 @@ func stripLinkClusters(md string) string {
 		} else {
 			blanks = 0
 		}
-		b.WriteString(line + "\n")
+		writeLine(&b, line)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
