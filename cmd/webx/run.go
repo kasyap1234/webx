@@ -10,14 +10,20 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/kasyap1234/webx/web/render"
 	"github.com/spf13/cobra"
 )
 
 // onExit runs once after the command finishes (success, failure or signal),
-// before the process exits. Wire process-global teardown here — e.g. the
-// browser pool's Shutdown so Ctrl-C reaps Chrome.
-var onExit = func() {}
+// before the process exits: it reaps pooled browsers so Ctrl-C never
+// orphans Chrome or Lightpanda.
+var onExit = func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = render.Shutdown(ctx)
+}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
