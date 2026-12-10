@@ -10,9 +10,25 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
-var sitemapClient = &http.Client{Timeout: 20 * time.Second}
+const sitemapTimeout = 20 * time.Second
+
+// DiscoverOptions tunes sitemap discovery.
+type DiscoverOptions struct {
+	// Policy, when non-nil, vets every robots.txt and sitemap request
+	// (including nested sitemap URLs a hostile index points at) at the
+	// dialer and on each redirect hop. nil = unguarded, the CLI default.
+	Policy *netguard.Policy
+}
+
+// client builds the pooled-transport client for one discovery run.
+func (o DiscoverOptions) client() *http.Client {
+	return fetch.NewClient(fetch.ClientOptions{Timeout: sitemapTimeout, Policy: o.Policy})
+}
 
 // sitemapSource finds sitemap locations for a host: robots.txt Sitemap:
 // lines first, then the /sitemap.xml convention. Reports whether the map
@@ -22,11 +38,11 @@ var sitemapClient = &http.Client{Timeout: 20 * time.Second}
 // "no sitemap declared" when really the fetch was refused.
 const sitemapUA = "webx/0.1 (+https://github.com/kasyap1234/webx)"
 
-func sitemapURLs(ctx context.Context, base *url.URL) (found []string, declared bool) {
+func sitemapURLs(ctx context.Context, hc *http.Client, base *url.URL) (found []string, declared bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.Scheme+"://"+base.Host+"/robots.txt", nil)
 	if err == nil {
 		req.Header.Set("User-Agent", sitemapUA)
-		if robots, rerr := sitemapClient.Do(req); rerr == nil {
+		if robots, rerr := hc.Do(req); rerr == nil {
 			defer robots.Body.Close()
 			body, _ := io.ReadAll(io.LimitReader(robots.Body, 1<<20))
 			for line := range strings.SplitSeq(string(body), "\n") {
@@ -61,13 +77,13 @@ const maxSitemaps = 200
 // fetchSitemap pulls one sitemap document, gunzipping .xml.gz responses —
 // plenty of sites only ship the compressed form and a silent skip used to
 // read as "site has no sitemap".
-func fetchSitemap(ctx context.Context, sm string) ([]byte, error) {
+func fetchSitemap(ctx context.Context, hc *http.Client, sm string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sm, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", sitemapUA)
-	resp, err := sitemapClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +103,17 @@ func fetchSitemap(ctx context.Context, sm string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, 32<<20))
 }
 
-// DiscoverURLs resolves a domain's sitemaps (nested sitemap indexes
-// included) into a list of page URLs, capped at limit.
+// DiscoverURLs resolves a domain's sitemaps without an SSRF policy (CLI use);
+// servers call DiscoverURLsWith.
 func DiscoverURLs(ctx context.Context, base *url.URL, limit int) ([]string, error) {
-	queue, declared := sitemapURLs(ctx, base)
+	return DiscoverURLsWith(ctx, base, limit, DiscoverOptions{})
+}
+
+// DiscoverURLsWith resolves a domain's sitemaps (nested sitemap indexes
+// included) into a list of page URLs, capped at limit.
+func DiscoverURLsWith(ctx context.Context, base *url.URL, limit int, opts DiscoverOptions) ([]string, error) {
+	hc := opts.client()
+	queue, declared := sitemapURLs(ctx, hc, base)
 	var out []string
 	seen := map[string]bool{}
 	var fetchErrs []string // what went wrong, for the error report
@@ -104,7 +127,7 @@ func DiscoverURLs(ctx context.Context, base *url.URL, limit int) ([]string, erro
 		}
 		seen[sm] = true
 
-		body, err := fetchSitemap(ctx, sm)
+		body, err := fetchSitemap(ctx, hc, sm)
 		if err != nil {
 			if len(fetchErrs) < 3 {
 				fetchErrs = append(fetchErrs, fmt.Sprintf("%s: %v", sm, err))

@@ -115,7 +115,7 @@ func (s *Server) mapURLs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	urls, err := index.DiscoverURLs(r.Context(), base, req.Limit)
+	urls, err := index.DiscoverURLsWith(r.Context(), base, req.Limit, s.discoverOpts())
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

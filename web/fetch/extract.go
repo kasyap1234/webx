@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 // ExtractRequest configures structured extraction: fetch a page, hand its
@@ -33,6 +35,8 @@ type ExtractRequest struct {
 	MaxChars int            // page context cap, 0 -> 16000
 	Browser  bool
 	Session  string
+	// Policy guards the page fetch (dial, redirects, robots); nil = unguarded.
+	Policy *netguard.Policy
 }
 
 // ExtractResult is the LLM's structured answer plus provenance.
@@ -245,7 +249,7 @@ func Extract(ctx context.Context, req ExtractRequest) (*ExtractResult, error) {
 	res := &ExtractResult{URL: req.URL, Model: llmModel(), Base: llmBase()}
 	md := req.Markdown
 	if md == "" {
-		doc, err := Fetch(ctx, FetchRequest{URL: req.URL, Browser: req.Browser, Session: req.Session})
+		doc, err := Fetch(ctx, FetchRequest{URL: req.URL, Browser: req.Browser, Session: req.Session, Policy: req.Policy})
 		if err != nil {
 			return nil, err
 		}

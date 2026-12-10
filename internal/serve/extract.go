@@ -97,9 +97,10 @@ func (s *Server) extract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"success": res.OK, "data": res.Data, "model": res.Model, "err": res.Err})
 }
 
-// llmExtract runs fetch.Extract with the page fetched through the guarded
-// s.fetch: fetch.Extract's own fetch path takes no policy, so the server
-// always hands it the page text. req.Session is already tenant-scoped.
+// llmExtract runs fetch.Extract under the server's SSRF policy. The page is
+// fetched through s.fetch (the single stubbable outbound entry) and handed
+// over as text; Policy still guards any fetch Extract performs itself.
+// req.Session is already tenant-scoped.
 func (s *Server) llmExtract(ctx context.Context, req fetch.ExtractRequest) (*fetch.ExtractResult, error) {
 	if req.Markdown == "" {
 		doc, err := s.fetch(ctx, fetch.FetchRequest{URL: req.URL, Browser: req.Browser, Session: req.Session})
@@ -111,5 +112,6 @@ func (s *Server) llmExtract(ctx context.Context, req fetch.ExtractRequest) (*fet
 	if req.Markdown == "" { // a non-empty value is what stops Extract refetching unguarded
 		req.Markdown = "(the page has no extractable text)"
 	}
+	req.Policy = s.guard.Policy()
 	return fetch.Extract(ctx, req)
 }
