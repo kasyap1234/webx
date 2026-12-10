@@ -14,6 +14,10 @@
 //	go run ./bench -n 2 -warm          # median of 2, plus a warm-cache pass
 //	go run ./bench -out results.json   # machine-readable report
 //
+// Throughput mode (pages/sec, p50/p95, peak RSS; hermetic by default):
+//
+//	go run ./bench throughput -concurrency 1,4,16,64 -out tput.json
+//
 // Honest benchmarking rules baked in: every provider sees the same corpus in
 // the same order; failures are recorded not hidden; a raw-HTTP baseline shows
 // the floor so render/extraction overhead is visible, not laundered.
@@ -28,8 +32,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -291,7 +297,20 @@ func loadCorpus(path string) ([]Case, error) {
 	return cases, nil
 }
 
+// signalContext is cancelled on Ctrl-C / SIGTERM so child servers get reaped.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 func main() {
+	// `go run ./bench throughput [flags]` — see throughput.go.
+	if len(os.Args) > 1 && os.Args[1] == "throughput" {
+		if err := runThroughput(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "throughput:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	corpusPath := flag.String("corpus", "bench/corpus.txt", "URL corpus file")
 	outPath := flag.String("out", "", "write JSON report here")
 	only := flag.String("providers", "", "comma filter (webx,jina-reader,raw-http,firecrawl,tavily-extract)")
