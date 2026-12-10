@@ -124,6 +124,7 @@ func coreTools(d Deps) []*Tool {
 			Annotations: readOnlyLocal,
 			Run:         func(ctx context.Context, c *Call) (*ToolResult, error) { return runSearch(ctx, d, c, true) },
 		},
+		docsTool(),
 	}
 }
 
