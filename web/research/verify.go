@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/search"
 )
 
