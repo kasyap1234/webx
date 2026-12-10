@@ -87,7 +87,7 @@ func parseRobots(body []byte) *robotsFile {
 				continue // empty Disallow/Allow carries no restriction
 			}
 			for _, g := range current {
-				g.rules = append(g.rules, robotRule{pattern: val, allow: field == "allow"})
+				g.rules = append(g.rules, robotRule{pattern: robotsCanonical(val), allow: field == "allow"})
 			}
 		case "crawl-delay":
 			inRules = true
@@ -189,7 +189,69 @@ func robotsTarget(u *url.URL) string {
 	if u.RawQuery != "" {
 		p += "?" + u.RawQuery
 	}
-	return p
+	return robotsCanonical(p)
+}
+
+// robotsCanonical applies RFC 9309 §2.2.2 canonicalization to a rule pattern
+// or match target so both sides compare in one form: non-ASCII bytes are
+// percent-encoded (UTF-8), existing escapes get uppercase hex, and escapes of
+// unreserved characters are decoded. Reserved escapes such as %2F stay
+// encoded — "/a%2fb" and "/a/b" are different resources.
+func robotsCanonical(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 0x80 || c == '%' {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
+			v := unhex(s[i+1])<<4 | unhex(s[i+2])
+			if isUnreserved(v) {
+				b.WriteByte(v)
+			} else {
+				b.WriteByte('%')
+				b.WriteByte(hex[v>>4])
+				b.WriteByte(hex[v&15])
+			}
+			i += 2
+		case c >= 0x80:
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&15])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c <= '9':
+		return c - '0'
+	case c >= 'a':
+		return c - 'a' + 10
+	}
+	return c - 'A' + 10
+}
+
+func isUnreserved(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '-' || c == '.' || c == '_' || c == '~'
 }
 
 // RobotsChecker answers robots.txt questions per origin, with a bounded

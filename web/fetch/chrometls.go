@@ -27,12 +27,17 @@ import (
 
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/http2"
+	"golang.org/x/net/idna"
 )
 
 const (
 	h1Only          = "http/1.1"
 	maxParkedPerKey = 4
 	maxHostProtos   = 1024
+	// parkedTTL bounds how long a handshaken conn may wait for adoption: the
+	// h1 fallback dials immediately, so anything older is an orphan (the
+	// request was cancelled in between) and holds a socket for nothing.
+	parkedTTL = 10 * time.Second
 )
 
 var errUseHTTP1 = errors.New("chrometls: server negotiated http/1.1")
@@ -48,7 +53,12 @@ type chromeTransport struct {
 	protos *lruCache[string, string] // host:port → negotiated protocol
 
 	mu     sync.Mutex
-	parked map[string][]net.Conn // handshaken h1 conns awaiting adoption
+	parked map[string][]parkedConn // handshaken h1 conns awaiting adoption
+}
+
+type parkedConn struct {
+	conn net.Conn
+	at   time.Time
 }
 
 func newChromeTransport(k transportKey) *chromeTransport {
@@ -56,7 +66,7 @@ func newChromeTransport(k transportKey) *chromeTransport {
 		dialer:   k.policy.Dialer(dialTimeout),
 		insecure: k.insecure,
 		protos:   newLRU[string, string](maxHostProtos, nil),
-		parked:   map[string][]net.Conn{},
+		parked:   map[string][]parkedConn{},
 	}
 	t.h2 = &http2.Transport{
 		DialTLSContext:  t.dialH2,
@@ -97,8 +107,8 @@ func (t *chromeTransport) CloseIdleConnections() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for addr, conns := range t.parked {
-		for _, c := range conns {
-			c.Close()
+		for _, pc := range conns {
+			pc.conn.Close()
 		}
 		delete(t.parked, addr)
 	}
@@ -127,23 +137,38 @@ func (t *chromeTransport) dialH1(ctx context.Context, _, addr string) (net.Conn,
 func (t *chromeTransport) park(addr string, c net.Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.parked[addr]) >= maxParkedPerKey {
+	now := time.Now()
+	live := t.parked[addr][:0]
+	for _, pc := range t.parked[addr] {
+		if now.Sub(pc.at) > parkedTTL {
+			pc.conn.Close()
+			continue
+		}
+		live = append(live, pc)
+	}
+	t.parked[addr] = live
+	if len(live) >= maxParkedPerKey {
 		c.Close()
 		return
 	}
-	t.parked[addr] = append(t.parked[addr], c)
+	t.parked[addr] = append(t.parked[addr], parkedConn{conn: c, at: now})
 }
 
 func (t *chromeTransport) takeParked(addr string) net.Conn {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	conns := t.parked[addr]
-	if len(conns) == 0 {
-		return nil
+	for len(conns) > 0 {
+		pc := conns[len(conns)-1]
+		conns = conns[:len(conns)-1]
+		t.parked[addr] = conns
+		if time.Since(pc.at) > parkedTTL {
+			pc.conn.Close()
+			continue
+		}
+		return pc.conn
 	}
-	c := conns[len(conns)-1]
-	t.parked[addr] = conns[:len(conns)-1]
-	return c
+	return nil
 }
 
 // handshake dials addr (through the policy-aware dialer) and completes a
@@ -177,9 +202,16 @@ func (t *chromeTransport) handshake(ctx context.Context, addr string, alpn []str
 
 // canonicalAddr is host:port with the scheme's default port filled in, the
 // form the dial hooks receive.
+// The host is IDNA-converted because net/http hands the hooks the punycode
+// form: a Unicode key here would never match what dialH2 recorded.
 func canonicalAddr(u *url.URL) string {
-	if u.Port() != "" {
-		return u.Host
+	host := u.Hostname()
+	if a, err := idna.Lookup.ToASCII(host); err == nil {
+		host = a
 	}
-	return net.JoinHostPort(u.Hostname(), "443")
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(host, port)
 }

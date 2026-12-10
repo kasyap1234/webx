@@ -71,16 +71,31 @@ func (f *fetcher) timeout() time.Duration {
 	return defaultTimeout
 }
 
-// prepare vets the request against the policy and builds the HTTP clients.
-// Nothing touches the network before it passes.
-func (f *fetcher) prepare(ctx context.Context) error {
+// preflight is the policy gate shared by every entry point (prepare and the
+// session-only render path): the caller-supplied proxy and, when the request
+// names one, the target URL. A session-only request has no URL here — the
+// renderer re-checks the tab's current page before it acts.
+func (f *fetcher) preflight(ctx context.Context) error {
 	p := f.freq.Policy
 	if err := checkProxy(p, f.freq.Proxy); err != nil {
 		return ferr(CodeBlockedByPolicy, "fetch "+f.freq.URL, err)
 	}
+	if f.fetchURL == "" {
+		return nil
+	}
 	if err := p.CheckURL(ctx, f.fetchURL); err != nil {
 		return ferr(CodeBlockedByPolicy, "fetch "+f.freq.URL, err)
 	}
+	return nil
+}
+
+// prepare vets the request against the policy and builds the HTTP clients.
+// Nothing touches the network before it passes.
+func (f *fetcher) prepare(ctx context.Context) error {
+	if err := f.preflight(ctx); err != nil {
+		return err
+	}
+	p := f.freq.Policy
 	if f.freq.Session != "" {
 		jar, err := openSessionJar(f.freq.Session)
 		if err != nil {
