@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/search"
 )
 
@@ -27,6 +28,11 @@ func (s *Server) checkTarget(_ context.Context, rawURL string) error {
 func (s *Server) fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.Document, error) {
 	req.Policy = s.guard.Policy()
 	return fetchFn(ctx, req)
+}
+
+// discoverOpts guards sitemap/robots discovery with the server's policy.
+func (s *Server) discoverOpts() index.DiscoverOptions {
+	return index.DiscoverOptions{Policy: s.guard.Policy()}
 }
 
 // searchWeb is the only way the server queries providers; like fetch it stamps

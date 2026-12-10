@@ -1676,7 +1676,7 @@
                   },
                   "formats": {
                     "type": "array",
-                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}",
+                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}, {\"type\":\"highlights\",\"query\":\"...\"} (data.highlights: string[]) and {\"type\":\"question\",\"question\":\"...\"} (data.answer: string|null). Either replaces data.markdown unless \"markdown\" is also listed",
                     "items": {
                       "oneOf": [
                         {
@@ -2047,7 +2047,7 @@
                   },
                   "formats": {
                     "type": "array",
-                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}",
+                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}, {\"type\":\"highlights\",\"query\":\"...\"} (data.highlights: string[]) and {\"type\":\"question\",\"question\":\"...\"} (data.answer: string|null). Either replaces data.markdown unless \"markdown\" is also listed",
                     "items": {
                       "oneOf": [
                         {
@@ -2181,9 +2181,27 @@
                 "branding",
                 "chunks",
                 "a11y",
-                "agent_ready"
+                "agent_ready",
+                "highlights",
+                "question"
               ]
             }
+          },
+          "query": {
+            "type": "string",
+            "description": "Shorthand for highlights_query: with formats:[\"highlights\"] returns only the passages relevant to this query"
+          },
+          "highlights_query": {
+            "type": "string",
+            "description": "Query for the highlights format (max 10000 chars); wins over query"
+          },
+          "question": {
+            "type": "string",
+            "description": "Question for the question format (max 10000 chars): highlights, then an LLM answer grounded in them with [n] citations (answer is null when no WEBX_LLM_* is configured)"
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Token budget for highlights/question evidence (default 2000); also caps returned markdown at ~4 chars/token"
           },
           "browser": {
             "type": "boolean"
@@ -2379,6 +2397,53 @@
               },
               "fit_markdown": {
                 "type": "string"
+              },
+              "highlights": {
+                "type": "array",
+                "description": "Verbatim query-relevant passages in document order (highlights format)",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "heading_path": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              "answer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Answer grounded in the highlights with [n] citations (question format); null without an LLM"
+              },
+              "citations": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "unverified_citations": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "tokens_full": {
+                "type": "integer",
+                "description": "Estimated tokens of the whole page"
+              },
+              "tokens_returned": {
+                "type": "integer"
+              },
+              "tokens_saved": {
+                "type": "integer"
               },
               "html": {
                 "type": "string"

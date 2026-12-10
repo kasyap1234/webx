@@ -16,45 +16,48 @@ import (
 )
 
 type scrapeReq struct {
-	URL         string    `json:"url"`
-	Formats     []string  `json:"formats"` // ["markdown"] default; also html,links,screenshot,summary
-	Browser     bool      `json:"browser"`
-	Render      bool      `json:"render"`
-	AutoRender  bool      `json:"auto_render"`
-	Session     string    `json:"session"`
-	WaitFor     string    `json:"wait_for"`
-	WaitMs      int       `json:"wait_ms"` // fixed delay after load — delayed JS injects
-	Scrolls     int       `json:"scrolls"`
-	Actions     string    `json:"actions"` // "click:.a | wait:.q | screenshot"
-	Screenshot  bool      `json:"screenshot"`
-	ShotOpts    *shotOpts `json:"screenshot_options"` // Firecrawl v2 shape
-	Proxy       string    `json:"proxy"`
-	Stealth     bool      `json:"stealth"`
-	Profile     string    `json:"profile"`
-	BlockAds    bool      `json:"block_ads"` // tracker/ad request interception
-	TextMode    bool      `json:"text_mode"` // drop images/fonts/media/css
-	Mobile      bool      `json:"mobile"`
-	Locale      string    `json:"locale"`
-	Timezone    string    `json:"timezone"`
-	Network     bool      `json:"capture_network"` // record XHR traffic
-	Console     bool      `json:"capture_console"` // record console.* messages
-	SkipTLS     bool      `json:"skip_tls_verification"`
-	PageSession string    `json:"page_session"` // named live tab across renders
-	PierceDOM   bool      `json:"pierce_dom"`   // flatten shadow roots + same-origin iframes
-	ScrollSel   string    `json:"scroll_selector"`
-	ScrollBy    float64   `json:"scroll_by"`
-	Fit         string    `json:"fit"` // BM25-filter markdown to this query
-	MaxChars    int       `json:"max_chars"`
-	MaxTokens   int       `json:"max_tokens"` // ~4 chars/token cap (Jina X-Token-Budget style)
-	Include     []string  `json:"include_tags"`
-	Exclude     []string  `json:"exclude_tags"`
-	MaxAge      int64     `json:"max_age"` // ms — serve the cached index copy if younger
-	ChangeTrack bool      `json:"change_tracking"`
-	Engine      string    `json:"engine"`  // "light" → Lightpanda CDP render (default chrome)
-	Lang        string    `json:"lang"`    // preferred transcript caption language
-	Cookies     string    `json:"cookies"` // Netscape-format cookie text — content, never a path
-	RetryAfter  bool      `json:"retry_after"`
-	ZDR         bool      `json:"zdr"` // zero data retention — no index/cache persistence (enterprise)
+	URL             string    `json:"url"`
+	Formats         []string  `json:"formats"`          // ["markdown"] default; also html,links,screenshot,summary,highlights,question
+	Query           string    `json:"query"`            // highlights shorthand: the passages to find
+	HighlightsQuery string    `json:"highlights_query"` // query for the highlights format (wins over query)
+	Question        string    `json:"question"`         // asked by the question format
+	Browser         bool      `json:"browser"`
+	Render          bool      `json:"render"`
+	AutoRender      bool      `json:"auto_render"`
+	Session         string    `json:"session"`
+	WaitFor         string    `json:"wait_for"`
+	WaitMs          int       `json:"wait_ms"` // fixed delay after load — delayed JS injects
+	Scrolls         int       `json:"scrolls"`
+	Actions         string    `json:"actions"` // "click:.a | wait:.q | screenshot"
+	Screenshot      bool      `json:"screenshot"`
+	ShotOpts        *shotOpts `json:"screenshot_options"` // Firecrawl v2 shape
+	Proxy           string    `json:"proxy"`
+	Stealth         bool      `json:"stealth"`
+	Profile         string    `json:"profile"`
+	BlockAds        bool      `json:"block_ads"` // tracker/ad request interception
+	TextMode        bool      `json:"text_mode"` // drop images/fonts/media/css
+	Mobile          bool      `json:"mobile"`
+	Locale          string    `json:"locale"`
+	Timezone        string    `json:"timezone"`
+	Network         bool      `json:"capture_network"` // record XHR traffic
+	Console         bool      `json:"capture_console"` // record console.* messages
+	SkipTLS         bool      `json:"skip_tls_verification"`
+	PageSession     string    `json:"page_session"` // named live tab across renders
+	PierceDOM       bool      `json:"pierce_dom"`   // flatten shadow roots + same-origin iframes
+	ScrollSel       string    `json:"scroll_selector"`
+	ScrollBy        float64   `json:"scroll_by"`
+	Fit             string    `json:"fit"` // BM25-filter markdown to this query
+	MaxChars        int       `json:"max_chars"`
+	MaxTokens       int       `json:"max_tokens"` // ~4 chars/token cap (Jina X-Token-Budget style)
+	Include         []string  `json:"include_tags"`
+	Exclude         []string  `json:"exclude_tags"`
+	MaxAge          int64     `json:"max_age"` // ms — serve the cached index copy if younger
+	ChangeTrack     bool      `json:"change_tracking"`
+	Engine          string    `json:"engine"`  // "light" → Lightpanda CDP render (default chrome)
+	Lang            string    `json:"lang"`    // preferred transcript caption language
+	Cookies         string    `json:"cookies"` // Netscape-format cookie text — content, never a path
+	RetryAfter      bool      `json:"retry_after"`
+	ZDR             bool      `json:"zdr"` // zero data retention — no index/cache persistence (enterprise)
 
 	Timeout time.Duration `json:"-"` // per-request fetch deadline (set by the Firecrawl compat layer)
 }
@@ -147,6 +150,11 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {url}")
 		return
 	}
+	read, err := req.readSpec()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// Empty URL is legal only as "act on the open page_session tab".
 	if req.URL == "" && req.PageSession == "" {
 		writeErr(w, http.StatusBadRequest, "body must be JSON {url}")
@@ -181,11 +189,13 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 			defer done()
 			if page, err := idx.Get(r.Context(), req.URL); err == nil &&
 				time.Since(page.FetchedAt) < time.Duration(req.MaxAge)*time.Millisecond {
-				writeJSON(w, map[string]any{"success": true, "data": map[string]any{
+				data := map[string]any{
 					"url": req.URL, "final_url": page.URL, "title": page.Title,
 					"markdown": page.Body, "text_length": len(page.Body),
 					"cached_at": page.FetchedAt.UTC().Format(time.RFC3339), "extractor": "index",
-				}})
+				}
+				read.apply(r.Context(), page.Body, data)
+				writeJSON(w, map[string]any{"success": true, "data": data})
 				return
 			}
 		}
@@ -196,6 +206,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 		writeFetchErr(w, err)
 		return
 	}
+	fullMD := doc.Markdown // highlights/question read the whole page, not the truncated copy
 	maxChars := req.MaxChars
 	if req.MaxTokens > 0 && (maxChars == 0 || req.MaxTokens*4 < maxChars) {
 		maxChars = req.MaxTokens * 4
@@ -209,6 +220,7 @@ func (s *Server) scrape(w http.ResponseWriter, r *http.Request) {
 	docJSON, _ := json.Marshal(doc)
 	var flat map[string]any
 	_ = json.Unmarshal(docJSON, &flat)
+	read.apply(r.Context(), fullMD, flat)
 	if req.ChangeTrack && !req.ZDR {
 		flat["change_tracking"] = s.changeTrack(r, doc)
 	}

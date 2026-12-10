@@ -2,10 +2,12 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/research"
 	"github.com/kasyap1234/webx/web/search"
 )
@@ -49,12 +51,15 @@ func coreTools(d Deps) []*Tool {
 		{
 			Name: "webx_read", Title: "Read a web page", Default: true,
 			Description: "Use when you have a URL and need its content as clean markdown — docs, blog posts, " +
-				"GitHub files, PDFs. Pass query to get only the passages relevant to it (saves most of the " +
-				"tokens); output is capped at max_tokens. For JS-rendered pages set render=true (or " +
+				"GitHub files, PDFs. Pass query to get only the verbatim passages relevant to it, with heading " +
+				"paths (saves most of the tokens); pass question to also get an answer grounded in them " +
+				"(needs WEBX_LLM_*, else answer is null and you get the passages). Output is capped at " +
+				"max_tokens. For JS-rendered pages set render=true (or " +
 				"auto_render=true to escalate only when needed); browser=true defeats TLS-fingerprint bot checks.",
 			Input: object(props{
 				"url":         str("URL to read"),
-				"query":       str("return only the blocks relevant to this question — the token-saving path"),
+				"query":       str("return only the passages relevant to this query — the token-saving path"),
+				"question":    str("answer this question from the page, citing passages [n]"),
 				"max_tokens":  num(fmt.Sprintf("cap output at ~N tokens (default %d)", defaultReadTok)),
 				"raw":         flag("skip main-content extraction, convert the full page"),
 				"browser":     flag("Chrome TLS fingerprint for bot-checked sites"),
@@ -144,13 +149,21 @@ var (
 	}, "query", "results")
 
 	readOutputSchema = object(props{
-		"url":          str("final URL after redirects"),
-		"title":        str("page title"),
-		"text":         str("markdown content"),
-		"truncated":    flag("output was cut at max_tokens"),
-		"tokens":       num("approximate tokens in text"),
-		"tokens_saved": num("approximate tokens saved vs the full page"),
-		"query_fit":    flag("text was filtered to the query"),
+		"url":             str("final URL after redirects"),
+		"title":           str("page title"),
+		"text":            str("markdown content"),
+		"truncated":       flag("output was cut at max_tokens"),
+		"tokens":          num("approximate tokens in text"),
+		"tokens_full":     num("approximate tokens of the whole page"),
+		"tokens_returned": num("approximate tokens of the returned passages/text"),
+		"tokens_saved":    num("approximate tokens saved vs the full page"),
+		"query_fit":       flag("text was filtered to the query"),
+		"highlights": arrOf(object(props{
+			"text":         str("verbatim passage"),
+			"heading_path": str("section the passage sits under"),
+			"score":        num("relevance score, comparable within this response"),
+		}, "text"), "ranked passages in document order (query/question)"),
+		"answer": props{"type": []string{"string", "null"}, "description": "answer grounded in the highlights with [n] citations; null without an LLM (question)"},
 	}, "url", "text")
 
 	crawlOutputSchema = object(props{
@@ -247,12 +260,18 @@ type readOut struct {
 	Tokens      int    `json:"tokens"`
 	TokensSaved int    `json:"tokens_saved"`
 	QueryFit    bool   `json:"query_fit"`
+
+	TokensFull     int               `json:"tokens_full"`
+	TokensReturned int               `json:"tokens_returned"`
+	Highlights     []fetch.Highlight `json:"highlights,omitempty"`
+	Answer         json.RawMessage   `json:"answer,omitempty"` // "null" when a question had no LLM to answer it
 }
 
 func runRead(ctx context.Context, d Deps, c *Call) (*ToolResult, error) {
 	var a struct {
 		URL        string `json:"url"`
 		Query      string `json:"query"`
+		Question   string `json:"question"`
 		MaxTokens  int    `json:"max_tokens"`
 		Raw        bool   `json:"raw"`
 		Browser    bool   `json:"browser"`
@@ -267,26 +286,25 @@ func runRead(ctx context.Context, d Deps, c *Call) (*ToolResult, error) {
 	if a.URL == "" {
 		return nil, errRequired("url")
 	}
-	if a.MaxTokens <= 0 {
-		a.MaxTokens = defaultReadTok
-	}
 	doc, err := d.Fetch(ctx, fetch.FetchRequest{
 		URL: a.URL, Raw: a.Raw, Browser: a.Browser,
 		Render: a.Render || a.Actions != "", AutoRender: a.AutoRender,
-		WaitFor: a.WaitFor, Actions: a.Actions, Fit: a.Query,
+		WaitFor: a.WaitFor, Actions: a.Actions,
 	})
 	if err != nil {
 		return nil, err
 	}
-	md, fitted := doc.Markdown, false
-	if a.Query != "" && doc.FitMarkdown != "" {
-		md, fitted = doc.FitMarkdown, true
+	if a.Query != "" || a.Question != "" {
+		return readPassages(ctx, doc, a.Query, a.Question, a.MaxTokens), nil
 	}
-	text, truncated := truncate(md, a.MaxTokens*4)
+	if a.MaxTokens <= 0 {
+		a.MaxTokens = defaultReadTok
+	}
+	text, truncated := truncate(doc.Markdown, a.MaxTokens*4)
+	full, returned := approxTokens(doc.Markdown), approxTokens(text)
 	out := readOut{
 		URL: doc.FinalURL, Title: doc.Title, Text: text, Truncated: truncated,
-		Tokens: approxTokens(text), QueryFit: fitted,
-		TokensSaved: max(0, approxTokens(doc.Markdown)-approxTokens(text)),
+		Tokens: returned, TokensFull: full, TokensReturned: returned, TokensSaved: max(0, full-returned),
 	}
 	note := ""
 	if truncated {
@@ -296,6 +314,50 @@ func runRead(ctx context.Context, d Deps, c *Call) (*ToolResult, error) {
 		Text:       fmt.Sprintf("# %s\n%s%s\n\n%s", doc.Title, doc.FinalURL, note, text),
 		Structured: out,
 	}, nil
+}
+
+// readPassages is the token-efficient read: verbatim highlights for query
+// (or for question, which also asks the configured LLM for a cited answer).
+// maxTokens <= 0 uses the highlights default budget.
+func readPassages(ctx context.Context, doc *fetch.Document, query, question string, maxTokens int) *ToolResult {
+	opts := fetch.HighlightOptions{Budget: maxTokens}
+	if eb := index.EmbedBatchFromEnv(); eb != nil {
+		opts.Embed = eb
+	}
+	var set fetch.HighlightSet
+	out := readOut{URL: doc.FinalURL, Title: doc.Title, QueryFit: true}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n%s\n\n", doc.Title, doc.FinalURL)
+	if question != "" {
+		q := fetch.AnswerQuestion(ctx, doc.Markdown, question, fetch.QuestionOptions{HighlightOptions: opts})
+		set, out.Answer = q.HighlightSet, json.RawMessage("null")
+		switch {
+		case q.Answer != nil:
+			out.Answer, _ = json.Marshal(*q.Answer)
+			fmt.Fprintf(&b, "**Answer:** %s\n\n", *q.Answer)
+		case q.AnswerError != "":
+			fmt.Fprintf(&b, "(no answer: %s)\n\n", q.AnswerError)
+		default:
+			b.WriteString("(no answer: no LLM configured — set WEBX_LLM_*; passages below)\n\n")
+		}
+	} else {
+		set = fetch.ExtractHighlights(ctx, doc.Markdown, query, opts)
+	}
+	if len(set.Highlights) == 0 {
+		b.WriteString("(no passage matched — call again without query to read the page)")
+	}
+	for i, h := range set.Highlights {
+		fmt.Fprintf(&b, "[%d]", i+1)
+		if h.HeadingPath != "" {
+			fmt.Fprintf(&b, " %s", h.HeadingPath)
+		}
+		fmt.Fprintf(&b, "\n%s\n\n", h.Text)
+	}
+	out.Text = strings.TrimSpace(b.String())
+	out.Highlights = set.Highlights
+	out.Tokens, out.TokensFull = approxTokens(out.Text), set.TokensFull
+	out.TokensReturned, out.TokensSaved = set.TokensReturned, set.TokensSaved
+	return &ToolResult{Text: out.Text, Structured: out}
 }
 
 func runCrawl(ctx context.Context, d Deps, c *Call) (*ToolResult, error) {

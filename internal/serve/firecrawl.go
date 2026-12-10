@@ -45,12 +45,15 @@ type v2ScrapeOptions struct {
 // ("markdown", "screenshot@fullPage") and typed objects
 // ({"type":"screenshot","fullPage":true,"quality":80,"viewport":{w,h}},
 //
-//	{"type":"json","schema":{...},"prompt":"..."}).
+//	{"type":"json","schema":{...},"prompt":"..."},
+//	{"type":"highlights","query":"..."}, {"type":"question","question":"..."}).
 type v2Format struct {
-	name   string
-	shot   *shotOpts
-	schema map[string]any
-	prompt string
+	name     string
+	shot     *shotOpts
+	schema   map[string]any
+	prompt   string
+	query    string // highlights
+	question string // question
 }
 type v2Formats []v2Format
 
@@ -78,13 +81,16 @@ func (fs *v2Formats) UnmarshalJSON(b []byte) error {
 				Width  int `json:"width"`
 				Height int `json:"height"`
 			} `json:"viewport"`
-			Schema map[string]any `json:"schema"`
-			Prompt string         `json:"prompt"`
+			Schema   map[string]any `json:"schema"`
+			Prompt   string         `json:"prompt"`
+			Query    string         `json:"query"`
+			Question string         `json:"question"`
 		}
 		if err := json.Unmarshal(r, &obj); err != nil {
 			return err
 		}
-		f := v2Format{name: strings.ToLower(obj.Type), schema: obj.Schema, prompt: obj.Prompt}
+		f := v2Format{name: strings.ToLower(obj.Type), schema: obj.Schema, prompt: obj.Prompt,
+			query: obj.Query, question: obj.Question}
 		if f.name == "screenshot" {
 			f.shot = &shotOpts{FullPage: obj.FullPage, Quality: obj.Quality}
 			if obj.Viewport != nil {
@@ -122,6 +128,23 @@ func (fs v2Formats) jsonSpec() (map[string]any, string, bool) {
 		}
 	}
 	return nil, "", false
+}
+
+// readSpec lowers the highlights/question format objects onto the shared
+// read spec, in Firecrawl's response shapes.
+func (fs v2Formats) readSpec() (readSpec, error) {
+	var query, question string
+	for _, f := range fs {
+		switch f.name {
+		case "highlights":
+			query = f.query
+		case "question":
+			question = f.question
+		}
+	}
+	sp, err := newReadSpec(fmtSet(fs), query, question, 0)
+	sp.firecrawl = true
+	return sp, err
 }
 
 // v2Actions mirrors Firecrawl's structured actions object → our DSL.
@@ -294,6 +317,11 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := req.v2ScrapeOptions
+	read, err := opts.Formats.readSpec()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// maxAge — serve the indexed snapshot when fresh.
 	if opts.MaxAge > 0 {
@@ -309,6 +337,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 						"statusCode": 200,
 					},
 				}
+				read.apply(r.Context(), page.Body, data)
 				writeJSON(w, map[string]any{"success": true, "data": data, "warning": "cached"})
 				return
 			}
@@ -328,6 +357,7 @@ func (s *Server) v2Scrape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := v2Doc(doc, fmtSet(opts.Formats))
+	read.apply(r.Context(), doc.Markdown, data)
 	// {"type":"json","schema":..,"prompt":..} → LLM extraction on the doc we
 	// already fetched.
 	if schema, prompt, ok := opts.Formats.jsonSpec(); ok {
@@ -463,7 +493,7 @@ func (s *Server) v2Map(w http.ResponseWriter, r *http.Request) {
 		// from the live page tree instead.
 		urls, err = fetch.MapLinks(r.Context(), base, req.Limit, req.IncludeSubdomains, s.fetch)
 	} else {
-		urls, err = index.DiscoverURLs(r.Context(), base, req.Limit)
+		urls, err = index.DiscoverURLsWith(r.Context(), base, req.Limit, s.discoverOpts())
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())

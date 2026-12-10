@@ -121,7 +121,7 @@ func (s *Server) extractTargets(run *jobRun, p extractReq) ([]string, error) {
 			if err != nil {
 				continue
 			}
-			found, err := index.DiscoverURLs(run.ctx, base, limit)
+			found, err := index.DiscoverURLsWith(run.ctx, base, limit, s.discoverOpts())
 			if err != nil {
 				return nil, fmt.Errorf("map %s: %w", host, err)
 			}
@@ -327,7 +327,7 @@ func (s *Server) rawCandidates(ctx context.Context, req agentReq, limit int, exp
 		if err != nil {
 			return nil, err
 		}
-		urls, err := index.DiscoverURLs(ctx, base, 200)
+		urls, err := index.DiscoverURLsWith(ctx, base, 200, s.discoverOpts())
 		if err != nil {
 			return nil, fmt.Errorf("map %s: %w", req.URL, err)
 		}

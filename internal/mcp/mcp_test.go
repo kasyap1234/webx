@@ -298,20 +298,66 @@ func TestStructuredContentOnlyFrom20250618(t *testing.T) {
 	}
 }
 
-func TestReadToolQueryFitAndBudget(t *testing.T) {
-	s := testServer("", stubDeps())
-	m := callTool(t, s, v20251125, "webx_read", `{"url":"https://x.dev","query":"routing"}`)
+const readPage = "# Docs\n\n## Routing\n\nRoutes map URLs to handlers. Use the routing table to register one.\n\n" +
+	"## Deploy\n\nDeploy with the CLI. It uploads the build and swaps traffic.\n\n" +
+	"```sh\ndeploy --prod\n```\n"
+
+func readDeps() Deps {
+	d := stubDeps()
+	d.Fetch = func(_ context.Context, r fetch.FetchRequest) (*fetch.Document, error) {
+		return &fetch.Document{URL: r.URL, FinalURL: r.URL, Title: "T", Markdown: readPage}, nil
+	}
+	return d
+}
+
+func TestReadToolQueryReturnsHighlights(t *testing.T) {
+	m := callTool(t, testServer("", readDeps()), v20251125, "webx_read", `{"url":"https://x.dev","query":"routing table"}`)
 	sc := m["structuredContent"].(map[string]any)
-	if sc["query_fit"] != true || !strings.Contains(sc["text"].(string), "routing") {
+	hs, _ := sc["highlights"].([]any)
+	if sc["query_fit"] != true || len(hs) == 0 || !strings.Contains(sc["text"].(string), "routing table") {
 		t.Fatalf("query-focused read = %v", sc)
 	}
-	if sc["tokens_saved"].(float64) <= 0 {
-		t.Fatal("fit must report tokens saved vs the full page")
+	if hs[0].(map[string]any)["heading_path"] != "Docs > Routing" {
+		t.Fatalf("heading path missing: %v", hs[0])
 	}
-	m = callTool(t, s, v20251125, "webx_read", `{"url":"https://x.dev","max_tokens":50}`)
+	if sc["tokens_saved"].(float64) <= 0 || sc["tokens_full"].(float64) <= sc["tokens_returned"].(float64) {
+		t.Fatalf("token accounting missing: %v", sc)
+	}
+	if _, has := sc["answer"]; has {
+		t.Fatal("a plain query must not carry an answer field")
+	}
+}
+
+func TestReadToolQuestionWithoutLLM(t *testing.T) {
+	for _, k := range []string{"WEBX_LLM_BASE", "WEBX_LLM_MODEL", "WEBX_LLM_KEY"} {
+		t.Setenv(k, "")
+	}
+	m := callTool(t, testServer("", readDeps()), v20251125, "webx_read", `{"url":"https://x.dev","question":"how do I deploy?"}`)
+	sc := m["structuredContent"].(map[string]any)
+	if v, has := sc["answer"]; !has || v != nil {
+		t.Fatalf("answer must be an explicit null: %v", sc)
+	}
+	if hs, _ := sc["highlights"].([]any); len(hs) == 0 || !strings.Contains(sc["text"].(string), "no LLM configured") {
+		t.Fatalf("question without LLM must still return passages: %v", sc)
+	}
+}
+
+func TestReadToolBudgetAndFullRead(t *testing.T) {
+	s := testServer("", stubDeps())
+	m := callTool(t, s, v20251125, "webx_read", `{"url":"https://x.dev","max_tokens":50}`)
+	sc := m["structuredContent"].(map[string]any)
+	if sc["truncated"] != true || len(sc["text"].(string)) > 200 || sc["tokens_saved"].(float64) <= 0 {
+		t.Fatalf("max_tokens not honoured: %v", sc)
+	}
+	big := strings.Repeat("Routing sends each request to a handler. ", 400)
+	d := stubDeps()
+	d.Fetch = func(context.Context, fetch.FetchRequest) (*fetch.Document, error) {
+		return &fetch.Document{FinalURL: "https://x.dev", Markdown: big}, nil
+	}
+	m = callTool(t, testServer("", d), v20251125, "webx_read", `{"url":"https://x.dev","query":"routing","max_tokens":60}`)
 	sc = m["structuredContent"].(map[string]any)
-	if sc["truncated"] != true || len(sc["text"].(string)) > 200 {
-		t.Fatalf("max_tokens not honoured: %d chars", len(sc["text"].(string)))
+	if sc["tokens_returned"].(float64) > 60 {
+		t.Fatalf("highlight budget exceeded: %v", sc["tokens_returned"])
 	}
 }
 
