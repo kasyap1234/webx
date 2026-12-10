@@ -114,6 +114,10 @@ func init() {
 	evalCmd.Flags().BoolVar(&eJSON, "json", false, "machine-readable report output")
 	evalCmd.Flags().BoolVar(&eGen, "gen", false, "generate a ~1000-query corpus from ORCAS clicks + Stack Exchange + GitHub")
 	evalCmd.Flags().StringVar(&eGenOut, "gen-out", "", "also save the generated corpus YAML here")
+	evalCmd.Flags().StringVar(&eFit, "fit", "", "fit fusion weights on the train split, write them to this JSON file, report held-out MRR before/after")
+	evalCmd.Flags().StringVar(&eBench, "bench", "", "score a public benchmark file (.csv or .jsonl: question, answer, optional gold urls)")
+	evalCmd.Flags().IntVar(&eK, "k", 10, "with --bench: passages considered per question")
+	evalCmd.Flags().BoolVar(&eBenchPages, "bench-scrape", false, "with --bench: retrieve full page content, not just provider snippets")
 	evalCmd.Flags().IntVar(&eWorkers, "workers", 4, "concurrent queries during the eval run")
 
 	indexCmd.Flags().IntVar(&iLimit, "limit", 500, "max pages to index")
@@ -128,6 +132,8 @@ func init() {
 	indexCmd.Flags().BoolVar(&iGC, "gc", false, "garbage-collect the index instead of crawling")
 	indexCmd.Flags().DurationVar(&iOlder, "older-than", 0, "with --gc: drop pages older than this (default 90d)")
 	indexCmd.Flags().BoolVar(&iVacuum, "vacuum", false, "with --gc: VACUUM the db after deletion")
+	indexCmd.Flags().BoolVar(&iStatus, "status", false, "show schema version, page count and embedding backlog instead of crawling")
+	indexCmd.Flags().BoolVar(&iFlush, "flush", false, "drain the embedding queue and rebuild the ANN graph, then show status")
 	jobsCmd.Flags().BoolVar(&jobsGC, "gc", false, "delete finished jobs older than --older-than (local jobs.db only)")
 	jobsCmd.Flags().DurationVar(&jobsOlderThan, "older-than", 7*24*time.Hour, "with --gc: retention horizon (default 7d)")
 	for _, c := range []*cobra.Command{indexCmd, searchCmd, queryCmd, similarCmd, llmsCmd, watchCmd, diffCmd} {

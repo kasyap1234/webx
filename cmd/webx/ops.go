@@ -79,6 +79,10 @@ func runEval(cmd *cobra.Command, args []string) error {
 		return evalOut(cmd, eJSON || format == "json", rep)
 	}
 
+	if eBench != "" {
+		return runEvalBench(cmd, logf)
+	}
+
 	if eExtract {
 		set, err := eval.LoadExtractSet(eSet)
 		if err != nil {
@@ -119,10 +123,10 @@ func runEval(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("load eval set: %w", err)
 	}
-	var providers []string
-	if eProviders != "" {
-		providers = strings.Split(eProviders, ",")
+	if eFit != "" {
+		return runEvalFit(cmd, set, logf)
 	}
+	providers := evalProviders()
 	if eVs != "" {
 		engines, skipped := eval.EnginesFor(strings.Split(eVs, ","))
 		rep := eval.RunCompare(cmd.Context(), set, eNum, providers, engines, skipped, logf)
@@ -178,6 +182,9 @@ var doctorCmd = &cobra.Command{
 		// endpoint is why those degrade, so it belongs in the same report.
 		if ok, lat, note := fetch.LLMHealth(cmd.Context()); true {
 			printRow("llm", ok, 0, lat, note)
+		}
+		if ok, note := indexHealth(cmd.Context(), dbPath("")); note != "" {
+			printRow("index", ok, 0, 0, note)
 		}
 		return nil
 	},

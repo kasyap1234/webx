@@ -52,6 +52,9 @@ func req2render(freq FetchRequest, jar *sessionJar) render.Request {
 		Engine:         freq.RenderEngine,
 		ResolveAct:     llmActResolver,
 	}
+	if freq.Policy != nil {
+		req.AllowURL = freq.Policy.CheckURL // vet subresources, iframes, redirects
+	}
 	if freq.Actions != "" {
 		req.Actions, _ = render.ParseActions(freq.Actions) // validated by caller
 	}

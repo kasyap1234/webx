@@ -102,7 +102,7 @@ func Open(path string) (*Index, error) {
 		return nil, err
 	}
 	ctx := context.Background()
-	if err := initSchema(ctx, db); err != nil {
+	if err := initSchema(ctx, db, path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
@@ -234,6 +234,13 @@ func (i *Index) Vacuum(ctx context.Context) error {
 // Stats reports basic index counts.
 func (i *Index) Stats(ctx context.Context) (pages int, err error) {
 	err = i.db.QueryRowContext(ctx, `SELECT count(*) FROM docs`).Scan(&pages)
+	return
+}
+
+// SchemaVersion reports the on-disk PRAGMA user_version (the package's
+// SchemaVersion after a successful Open).
+func (i *Index) SchemaVersion(ctx context.Context) (v int, err error) {
+	err = i.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v)
 	return
 }
 
