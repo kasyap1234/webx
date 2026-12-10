@@ -144,6 +144,13 @@ func TestLoadWeights(t *testing.T) {
 	if err != nil || p.DomainPrior != 2 || p.TitleMatch != 1 || p.Providers["so"] != baseProviderWeights["so"] {
 		t.Fatalf("partial overlay: %+v %v", p, err)
 	}
+	if err := writeFile(dir+"/null.json", `{"providers":null}`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := LoadWeights(dir + "/null.json")
+	if err != nil || n.Providers == nil || n.Providers["so"] != baseProviderWeights["so"] {
+		t.Fatalf("null providers must keep defaults: %+v %v", n, err)
+	}
 	if err := writeFile(dir+"/bad.json", `{"providers":{"ddg":-1}}`); err != nil {
 		t.Fatal(err)
 	}

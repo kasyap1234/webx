@@ -53,6 +53,9 @@ func LoadWeights(path string) (*Weights, error) {
 	if err := json.Unmarshal(data, w); err != nil {
 		return nil, fmt.Errorf("weights %s: %w", path, err)
 	}
+	if w.Providers == nil { // "providers": null clears the map; keep the defaults
+		w.Providers = DefaultWeights().Providers
+	}
 	for _, v := range w.Providers {
 		if v < 0 {
 			return nil, fmt.Errorf("weights %s: negative provider weight", path)
