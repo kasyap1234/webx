@@ -1,6 +1,6 @@
 ---
 title: Command map
-description: All 30 webx commands, grouped by job — fetch, search & answer, index & watch, agents, server & admin.
+description: All 29 webx commands, grouped by job — fetch, search & answer, index & watch, agents, server & admin.
 ---
 
 Every command accepts `--api <base-url>` to run on a remote `webx serve`/`webxd` instead of locally.

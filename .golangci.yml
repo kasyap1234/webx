@@ -1,0 +1,52 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - errcheck      # unchecked errors
+    - bodyclose     # unclosed http.Response bodies
+    - contextcheck  # dropped/unpropagated contexts
+    - gosec         # security checks (tuned below)
+    - staticcheck   # SA/S/QF checks
+    - unused
+    - ineffassign
+    - govet
+  settings:
+    errcheck:
+      check-type-assertions: false
+      exclude-functions:
+        - (*bytes.Buffer).Write
+        - (*bytes.Buffer).WriteString
+        - (*strings.Builder).WriteString
+        - (net/http.ResponseWriter).Write
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      excludes:
+        - G104  # unchecked errors — errcheck owns this, with sane exclusions
+        - G304  # file inclusion via variable — a CLI reads user-supplied paths by design
+        - G306  # WriteFile perms > 0600 — license/mailbox files already use 0600; docs/output files are user-facing
+        - G301  # MkdirAll perms — same rationale
+        - G204  # exec with variable — browser/ffmpeg launchers take configured paths
+        - G107  # http request with variable URL — fetching arbitrary URLs is the product
+        - G115  # integer conversions — noisy, bounded in practice
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - errcheck
+          - bodyclose
+          - contextcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

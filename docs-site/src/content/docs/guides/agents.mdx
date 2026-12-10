@@ -3,6 +3,8 @@ title: Agents, MCP & skills
 description: Wire webx into Claude Code, Cursor, Devin, Windsurf, and any MCP client — 17 tools plus a generated SKILL.md.
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 webx is built for agent harnesses first. Two integration paths — use either or both.
 
 ## Path 1: MCP server (17 tools)
@@ -15,36 +17,39 @@ On a running server (`webx serve` / `webxd`), MCP is also exposed over streamabl
 
 ### Client setup
 
-:::tabs
-- Claude Code
+<Tabs syncKey="mcp-client">
+  <TabItem label="Claude Code">
 
-  ```bash
-  # stdio
-  claude mcp add webx -- webx mcp
+    ```bash
+    # stdio
+    claude mcp add webx -- webx mcp
 
-  # or streamable HTTP against a running server
-  claude mcp add --transport http webx http://localhost:8080/mcp
-  ```
+    # or streamable HTTP against a running server
+    claude mcp add --transport http webx http://localhost:8080/mcp
+    ```
 
-- Cursor / Windsurf / other MCP clients
+  </TabItem>
+  <TabItem label="Cursor / Windsurf / other">
 
-  Add to the client's MCP config (usually `~/.cursor/mcp.json` or project `.mcp.json`):
+    Add to the client's MCP config (usually `~/.cursor/mcp.json` or project `.mcp.json`):
 
-  ```json
-  {
-    "mcpServers": {
-      "webx": { "command": "webx", "args": ["mcp"] }
+    ```json
+    {
+      "mcpServers": {
+        "webx": { "command": "webx", "args": ["mcp"] }
+      }
     }
-  }
-  ```
+    ```
 
-- Devin
+  </TabItem>
+  <TabItem label="Devin">
 
-  ```bash
-  webx mcp   # register as an MCP server in Devin's MCP settings
-  ```
+    ```bash
+    webx mcp   # register as an MCP server in Devin's MCP settings
+    ```
 
-:::
+  </TabItem>
+</Tabs>
 
 ### Tools exposed
 

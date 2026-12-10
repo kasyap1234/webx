@@ -1,10 +1,11 @@
 ---
 title: JavaScript SDK
-description: npm install webx-sdk — zero-dependency ESM client with full TypeScript types.
+description: Zero-dependency ESM client with full TypeScript types — install from a checkout today, npm once published.
 ---
 
 ```bash
-npm install webx-sdk
+npm install ./sdk/javascript  # from a checkout of the repo — works today
+npm install webx-sdk          # once published to npm
 ```
 
 Zero dependencies, ESM, Node 18+, full TypeScript types.
