@@ -129,7 +129,13 @@ func scorePassage(toks []string, path string, seq, uniq []string, idf map[string
 	}
 	norm := bm25K1 * (1 - bm25B + bm25B*float64(len(toks))/avgLen)
 	var s, matchedIdf float64
-	for t, f := range tf {
+	// Sum in query-term order, not map order: float addition is not
+	// associative, so a map walk made scores (and ties) vary run to run.
+	for _, t := range uniq {
+		f, ok := tf[t]
+		if !ok {
+			continue
+		}
 		fl := float64(f)
 		s += idf[t] * fl * (bm25K1 + 1) / (fl + norm)
 		matchedIdf += idf[t]
