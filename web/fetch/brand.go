@@ -4,6 +4,7 @@ package fetch
 // logo, theme/tile colors, icon set, manifest, generator. All from meta/link
 // tags — zero LLM, works on the HTTP tier (rendered pages get it for free).
 import (
+	"bytes"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -28,10 +29,15 @@ var appleIconSizes = regexp.MustCompile(`(?i)(\d+)x\d+`)
 // ExtractBrand pulls identity metadata out of an HTML document. baseURL
 // resolves relative icon/manifest hrefs.
 func ExtractBrand(doc []byte, baseURL string) *Brand {
-	root, err := html.Parse(strings.NewReader(string(doc)))
+	root, err := html.Parse(bytes.NewReader(doc))
 	if err != nil {
 		return nil
 	}
+	return brandFromNode(root, baseURL)
+}
+
+// brandFromNode is ExtractBrand over an already-parsed document.
+func brandFromNode(root *html.Node, baseURL string) *Brand {
 	base, _ := url.Parse(baseURL)
 	b := &Brand{}
 	var icons []struct {
