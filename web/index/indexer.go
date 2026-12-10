@@ -88,7 +88,25 @@ func IndexDomain(ctx context.Context, rawurl string, opts IndexOptions, logf fun
 		logf("no sitemap (%v) — falling back to link crawl, depth %d", sitemapErr, opts.MaxDepth)
 		stats = crawlBFS(ctx, idx, base, opts, rate, logf)
 	}
+	finishEmbeds(idx, logf)
 	return &stats, nil
+}
+
+// finishEmbeds drains the async embedding queue after a crawl and builds the
+// ANN graph for large corpora. Failures are reported, never fatal: unembedded
+// documents stay in embed_queue and are retried on the next run.
+func finishEmbeds(idx *Index, logf func(string, ...any)) {
+	if idx.emb == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := idx.Flush(ctx); err != nil {
+		logf("embeddings: %v", err)
+	}
+	if err := idx.BuildANN(ctx); err != nil {
+		logf("ann: %v", err)
+	}
 }
 
 // pathFilter builds an include/exclude URL-path checker from regex lists —
@@ -137,11 +155,19 @@ func pathFilter(include, exclude []string) (func(string) bool, error) {
 // crawlList fetches a fixed URL list (the sitemap path).
 func crawlList(ctx context.Context, idx *Index, urls []string, opts IndexOptions, rate *time.Ticker, logf func(string, ...any)) Stats {
 	var (
-		wg    sync.WaitGroup
-		stats Stats
-		mu    sync.Mutex
-		sem   = make(chan struct{}, opts.Concurrency)
+		wg     sync.WaitGroup
+		stats  Stats
+		pages  atomic.Int64
+		failed atomic.Int64
+		sem    = make(chan struct{}, opts.Concurrency)
 	)
+	// Fetch workers hand pages to Put without any lock: the index's single
+	// group-committing writer serializes the SQLite side, so fetch
+	// concurrency is bounded only by opts.Concurrency and the rate limiter.
+	done := func() Stats {
+		stats.Pages, stats.Failed = int(pages.Load()), int(failed.Load())
+		return stats
+	}
 	stats.Discovered = len(urls)
 
 	var robots *fetch.RobotsChecker
@@ -169,7 +195,7 @@ func crawlList(ctx context.Context, idx *Index, urls []string, opts IndexOptions
 		select {
 		case <-ctx.Done():
 			wg.Wait()
-			return stats
+			return done()
 		case <-rate.C:
 		}
 		sem <- struct{}{}
@@ -178,20 +204,17 @@ func crawlList(ctx context.Context, idx *Index, urls []string, opts IndexOptions
 			defer wg.Done()
 			defer func() { <-sem }()
 			doc, ferr := fetch.Fetch(ctx, fetch.FetchRequest{URL: u, Timeout: opts.Timeout})
-			mu.Lock()
-			defer mu.Unlock()
 			if ferr != nil || idx.Put(ctx, Page{URL: doc.FinalURL, Title: doc.Title, Body: doc.Markdown}) != nil {
-				stats.Failed++
+				failed.Add(1)
 				return
 			}
-			stats.Pages++
-			if stats.Pages%25 == 0 {
-				logf("indexed %d/%d pages…", stats.Pages, len(urls))
+			if n := pages.Add(1); n%25 == 0 {
+				logf("indexed %d/%d pages…", n, len(urls))
 			}
 		}(u)
 	}
 	wg.Wait()
-	return stats
+	return done()
 }
 
 // crawlBFS handles sites with no sitemap: follows same-host links found in
@@ -200,10 +223,12 @@ func crawlBFS(ctx context.Context, idx *Index, base *url.URL, opts IndexOptions,
 	var (
 		stats  Stats
 		wg     sync.WaitGroup
-		mu     sync.Mutex // guards stats + seen
+		mu     sync.Mutex // guards seen + the enqueue handoff
 		seen   = map[string]bool{base.String(): true}
 		queued atomic.Int64
 		active atomic.Int64
+		pages  atomic.Int64
+		failed atomic.Int64
 	)
 	var robots *fetch.RobotsChecker
 	if opts.RespectRobots {
@@ -248,26 +273,27 @@ func crawlBFS(ctx context.Context, idx *Index, base *url.URL, opts IndexOptions,
 					}
 				}
 				doc, ferr := fetch.Fetch(ctx, fetch.FetchRequest{URL: j.u, Timeout: opts.Timeout})
-				mu.Lock()
-				if ferr != nil {
-					stats.Failed++
-				} else if perr := idx.Put(ctx, Page{URL: doc.FinalURL, Title: doc.Title, Body: doc.Markdown}); perr != nil {
-					stats.Failed++
+				// Put runs outside any lock; only the frontier bookkeeping
+				// (seen + enqueue) is serialized.
+				if ferr != nil || idx.Put(ctx, Page{URL: doc.FinalURL, Title: doc.Title, Body: doc.Markdown}) != nil {
+					failed.Add(1)
 				} else {
-					stats.Pages++
-					if stats.Pages%25 == 0 {
-						logf("indexed %d pages (depth %d)…", stats.Pages, j.depth)
+					n := pages.Add(1)
+					if n%25 == 0 {
+						logf("indexed %d pages (depth %d)…", n, j.depth)
 					}
-					if j.depth < opts.MaxDepth && stats.Pages+int(queued.Load()) < opts.Limit {
-						for _, link := range pageLinks(doc.Markdown, base.Host) {
+					if j.depth < opts.MaxDepth && int(n+queued.Load()) < opts.Limit {
+						links := pageLinks(doc.Markdown, base.Host)
+						mu.Lock()
+						for _, link := range links {
 							if !seen[link] {
 								seen[link] = true
 								enqueue(job{link, j.depth + 1})
 							}
 						}
+						mu.Unlock()
 					}
 				}
-				mu.Unlock()
 				active.Add(-1)
 			}
 		})
@@ -291,9 +317,8 @@ func crawlBFS(ctx context.Context, idx *Index, base *url.URL, opts IndexOptions,
 		time.Sleep(50 * time.Millisecond)
 	}
 	wg.Wait()
-	mu.Lock()
+	stats.Pages, stats.Failed = int(pages.Load()), int(failed.Load())
 	stats.Discovered = stats.Pages + stats.Failed
-	mu.Unlock()
 	return stats
 }
 
