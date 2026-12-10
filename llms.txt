@@ -16,7 +16,8 @@
 ## Core commands
 
 - `webx search "q" -n 5` — multi-provider search; filters `--site`, `--domains`, `--after/--before`, `--lang`
-- `webx scrape <url>` — page to markdown; `--fit "topic"` keeps only relevant blocks
+- `webx docs sync` / `webx docs search "q" --lib react` — version-exact offline docs packs for the project's dependencies
+- `webx scrape <url>` — page to markdown; `--query "q"` returns only the relevant verbatim passages (highlights, with `tokens_saved`); `--question "q"` adds a cited answer; `--fit "topic"` keeps relevant blocks
 - `webx scrape <url> --render` — use Chrome for JavaScript pages; `--auto-render` only when needed
 - `webx ask "question"` — search, read top results, return cited excerpts; `--llm` adds a synthesized answer
 - `webx research "question"` — multi-step research to a cited report; `--schema` for JSON
@@ -26,21 +27,23 @@
 - `webx crawl <url> --limit 30 --depth 3` — goal-directed crawl
 - `webx diff <url>` / `webx watch <url>` — change detection
 - `webx similar <url>` — related pages from the index
-- `webx mcp` — MCP server over stdio (17 tools)
+- `webx mcp` — MCP server over stdio: 7 default tools (`webx_docs`, `webx_search`, `webx_read`, `webx_crawl`, `webx_extract`, `webx_research`, `webx_query`); `WEBX_MCP_TOOLS=all` for 19. Protocol 2025-03-26 to 2026-07-28
 - `webx serve` / `webxd` — HTTP API, including Firecrawl-compatible `/v2/*` routes
 - `webx skill` — print a SKILL.md for agent harnesses
 
-All 29 commands: `webx --help`. Any command accepts `--api <url>` to run on a remote server.
+All commands: `webx --help`. Global `-f json` on every command; `--api <url>` runs scrape, search, crawl, batch, jobs, cancel and map on a remote server.
+
+Exit codes: 0 ok, 1 generic, 2 usage, 3 network, 4 blocked (policy/403), 5 auth/payment/quota, 130 interrupted. With `-f json`, errors are `{"error","code","exit_code"}` on stderr.
 
 ## Useful output fields (`-f json`)
 
-markdown, fit_markdown, title, links[], images[], summary, warnings[],
+markdown, fit_markdown, highlights[] (text, heading_path, score), tokens_saved, answer, title, links[], images[], summary, warnings[],
 needs_render, tier_used; with rendering also network[], console[], screenshot.
 
 ## Configuration
 
 Environment variables, all prefixed `WEBX_` (e.g. `WEBX_BRAVE_API_KEY`,
-`WEBX_SEARXNG_URL`, `WEBX_API_KEY`). `webx doctor` shows which search providers
+`WEBX_SEARXNG_URL`, `WEBX_API_KEY`), or defaults in `~/.webx/config.toml` (`webx init` writes it; the environment wins). `webx doctor` shows which search providers
 are live.
 
 ## Trust model
