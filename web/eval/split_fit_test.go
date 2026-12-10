@@ -287,3 +287,20 @@ func TestRunBenchmarkScoresTopK(t *testing.T) {
 		t.Fatal("text report missing headline")
 	}
 }
+
+// A weights file with "providers": null must not leave a nil map that panics
+// when the fit writes a provider weight.
+func TestFitWithNullProvidersWeights(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.json")
+	if err := os.WriteFile(path, []byte(`{"providers": null}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start, err := search.LoadWeights(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := FitWeights(labeledSynthetic(80), FitOptions{Start: start})
+	if w.Providers == nil {
+		t.Fatal("fitted weights must carry a non-nil providers map")
+	}
+}

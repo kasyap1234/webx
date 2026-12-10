@@ -138,6 +138,9 @@ func FitWeights(set []Labeled, opts FitOptions) (*search.Weights, FitReport) {
 	if opts.Start != nil {
 		w = opts.Start.Clone()
 	}
+	if w.Providers == nil { // e.g. loaded from a file with "providers": null
+		w.Providers = map[string]float64{}
+	}
 	rep := FitReport{
 		TrainQueries: len(train), HeldQueries: len(held),
 		TrainBefore: MRROf(train, w), HeldBefore: MRROf(held, w),
