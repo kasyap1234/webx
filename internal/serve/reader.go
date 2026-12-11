@@ -79,7 +79,7 @@ func (s *Server) reader(w http.ResponseWriter, r *http.Request) {
 		freq.WaitMs = n // delayed-JS sites: sleep before extraction
 	}
 
-	doc, err := fetchFn(r.Context(), freq)
+	doc, err := s.fetch(r.Context(), freq)
 	if err != nil {
 		writeFetchErr(w, err)
 		return

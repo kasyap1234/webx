@@ -2,896 +2,16 @@
   "openapi": "3.0.3",
   "info": {
     "title": "webx API",
-    "description": "Self-hosted web search & extraction API for coding agents. Stateless routes are root paths; Firecrawl-compatible routes live under /v1 and /v2. Bearer auth applies when WEBX_API_KEY is set.",
+    "description": "Self-hosted web search & extraction API for coding agents. Stateless routes are root paths; Firecrawl-compatible routes live under /v1 and /v2. Bearer auth applies when WEBX_API_KEY is set. Job webhooks are signed: X-Webx-Signature (sha256=HMAC-SHA256 over \"<timestamp>.<body>\") and X-Webx-Timestamp. Job status routes paginate with cursor/next_cursor.",
     "version": "0.1.0",
     "license": {
       "name": "MIT"
     }
   },
   "paths": {
-    "/health": {
-      "get": {
-        "summary": "Liveness probe (no auth)",
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
-    "/scrape": {
-      "post": {
-        "summary": "Fetch a page \u2192 clean markdown + metadata",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ScrapeRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{success, data: Document}",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScrapeResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "target refused by SSRF/domain policy"
-          },
-          "502": {
-            "description": "upstream fetch failed"
-          }
-        }
-      }
-    },
-    "/search": {
-      "post": {
-        "summary": "Fused multi-provider search (Exa-parity filters + contents)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "query"
-                ],
-                "properties": {
-                  "query": {
-                    "type": "string"
-                  },
-                  "limit": {
-                    "type": "integer"
-                  },
-                  "providers": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "site": {
-                    "type": "string"
-                  },
-                  "domains": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "only results under these domains (Exa includeDomains)"
-                  },
-                  "exclude_domains": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "after": {
-                    "type": "string",
-                    "description": "RFC3339 or YYYY-MM-DD \u2014 drop results published earlier (Exa startPublishedDate)"
-                  },
-                  "before": {
-                    "type": "string",
-                    "description": "RFC3339 or YYYY-MM-DD (Exa endPublishedDate)"
-                  },
-                  "topic": {
-                    "type": "string",
-                    "description": "\"news\" boosts freshness + news-category providers"
-                  },
-                  "lang": {
-                    "type": "string"
-                  },
-                  "exact": {
-                    "type": "boolean",
-                    "description": "phrase-match the query verbatim"
-                  },
-                  "scrape": {
-                    "type": "boolean",
-                    "description": "fetch each result's page \u2192 content + highlights"
-                  },
-                  "scrape_chars": {
-                    "type": "integer",
-                    "description": "cap per-result content chars"
-                  },
-                  "highlights_only": {
-                    "type": "boolean",
-                    "description": "populate highlights without full content (token-saver)"
-                  },
-                  "rerank": {
-                    "type": "boolean",
-                    "description": "re-sort by scraped-content relevance (needs scrape)"
-                  },
-                  "render": {
-                    "type": "boolean"
-                  },
-                  "auto_render": {
-                    "type": "boolean",
-                    "description": "escalate scrapes on JS-shells/bot-walls"
-                  },
-                  "browser": {
-                    "type": "boolean"
-                  },
-                  "session": {
-                    "type": "string"
-                  },
-                  "semantic": {
-                    "type": "boolean",
-                    "description": "index provider: fuse FTS5 with embedding cosine (needs WEBX_EMBED_*)"
-                  },
-                  "depth": {
-                    "type": "string",
-                    "enum": [
-                      "fast",
-                      "basic",
-                      "advanced"
-                    ],
-                    "description": "result tier \u2014 fast: cache+free providers only; advanced: more providers + inline scrape + rerank (Tavily search_depth)"
-                  },
-                  "sources": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "web",
-                        "news",
-                        "images"
-                      ]
-                    },
-                    "description": "result verticals \u2014 default [web]"
-                  },
-                  "subpages": {
-                    "type": "integer",
-                    "description": "per top result, also fetch N matching subpages (Exa subpages)"
-                  },
-                  "subpage_target": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "keywords steering which subpages are picked"
-                  },
-                  "collection": {
-                    "type": "string",
-                    "description": "named local-index corpus to include in results"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{success, data: Result[], errors, provider_ms, cache_hit}"
-          }
-        }
-      }
-    },
-    "/answer": {
-      "post": {
-        "summary": "Grounded answer with numbered citations (Exa /answer parity)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "query"
-                ],
-                "properties": {
-                  "query": {
-                    "type": "string"
-                  },
-                  "num": {
-                    "type": "integer",
-                    "description": "sources to cite (default 5)"
-                  },
-                  "providers": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "domains": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "llm": {
-                    "type": "boolean",
-                    "description": "synthesize via WEBX_LLM_* \u2014 answer_type becomes \"llm\"; without a backend the response stays extractive with llm_error explaining why"
-                  },
-                  "max_tokens": {
-                    "type": "integer",
-                    "description": "evidence budget (default 3000-token equivalent)"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{success, answer|null, answer_type, evidence_md, citations[], errors, provider_ms, cache_hit}"
-          }
-        }
-      }
-    },
-    "/map": {
-      "post": {
-        "summary": "Sitemap URL discovery",
-        "responses": {
-          "200": {
-            "description": "{success, links[]}"
-          }
-        }
-      }
-    },
-    "/extract": {
-      "post": {
-        "summary": "Structured extraction \u2014 css (deterministic), schema+prompt (LLM), or type (schema.org)",
-        "responses": {
-          "200": {
-            "description": "{success, data}"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "async": {
-                    "type": "boolean",
-                    "description": "queue as a job \u2014 poll GET /crawl/{id}; result lands in job.result"
-                  },
-                  "webhook_url": {
-                    "type": "string"
-                  },
-                  "webhook_secret": {
-                    "type": "string",
-                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
-                  },
-                  "url": {
-                    "type": "string",
-                    "description": "http(s) URL, or a wildcard like example.com/* \u2014 wildcards map then extract in a queued job (requires async)"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/research": {
-      "post": {
-        "summary": "Deep-research pipeline \u2192 cited report (output_schema \u2192 JSON)",
-        "responses": {
-          "200": {
-            "description": "{success, data: Report}"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "async": {
-                    "type": "boolean",
-                    "description": "queue as a job \u2014 poll GET /crawl/{id}; result lands in job.result"
-                  },
-                  "webhook_url": {
-                    "type": "string"
-                  },
-                  "webhook_secret": {
-                    "type": "string",
-                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/verify": {
-      "post": {
-        "summary": "Fact-check a claim \u2192 verdict + cited sources",
-        "responses": {
-          "200": {
-            "description": "{success, data: Verdict}"
-          }
-        }
-      }
-    },
-    "/similar": {
-      "post": {
-        "summary": "Find pages like a URL (Exa findSimilar)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "url"
-                ],
-                "properties": {
-                  "url": {
-                    "type": "string"
-                  },
-                  "limit": {
-                    "type": "integer"
-                  },
-                  "web": {
-                    "type": "boolean",
-                    "description": "distill the page's signature and search live providers \u2014 works on URLs never indexed; default (false) searches the local FTS index"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{success, data, errors?}"
-          }
-        }
-      }
-    },
-    "/pages/md": {
-      "get": {
-        "summary": "Serve the indexed markdown snapshot",
-        "parameters": [
-          {
-            "name": "url",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "text/markdown"
-          },
-          "404": {
-            "description": "not indexed"
-          }
-        }
-      }
-    },
-    "/crawl": {
-      "post": {
-        "summary": "Queue an adaptive crawl job \u2014 webhooks signed HMAC-SHA256 via webhook_secret (X-Webx-Signature)",
-        "responses": {
-          "200": {
-            "description": "{success, id, url}"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "concurrency": {
-                    "type": "integer",
-                    "description": "parallel page fetches (default 4, WEBX_CRAWL_CONCURRENCY)"
-                  },
-                  "webhook_secret": {
-                    "type": "string",
-                    "description": "HMAC-SHA256 key \u2014 signs webhook payloads as sha256=\u2026 in X-Webx-Signature"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/crawl/{id}": {
-      "get": {
-        "summary": "Job status + pages",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "max pages to return (default 500)"
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "page offset for pagination"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success, job, pages}"
-          }
-        }
-      }
-    },
-    "/crawl/{id}/cancel": {
-      "post": {
-        "summary": "Cooperatively cancel a job at the next page boundary",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "cancelling"
-          }
-        }
-      }
-    },
-    "/crawl/{id}/events": {
-      "get": {
-        "summary": "SSE job progress stream",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "text/event-stream"
-          }
-        }
-      }
-    },
-    "/batch/scrape": {
-      "post": {
-        "summary": "Queue a multi-URL scrape job (\u2264200 urls)",
-        "responses": {
-          "200": {
-            "description": "{success, id, url}"
-          }
-        }
-      }
-    },
-    "/jobs": {
-      "get": {
-        "summary": "List recent jobs",
-        "responses": {
-          "200": {
-            "description": "{jobs[]}"
-          }
-        }
-      }
-    },
-    "/doctor": {
-      "get": {
-        "summary": "Provider diagnostics",
-        "responses": {
-          "200": {
-            "description": "provider health report"
-          }
-        }
-      }
-    },
-    "/v2/scrape": {
-      "post": {
-        "summary": "Firecrawl-compatible scrape ({success, data:{markdown, metadata}})",
-        "responses": {
-          "200": {
-            "description": "Firecrawl response shape"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "url"
-                ],
-                "properties": {
-                  "url": {
-                    "type": "string"
-                  },
-                  "formats": {
-                    "type": "array",
-                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}",
-                    "items": {
-                      "oneOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "object"
-                        }
-                      ]
-                    }
-                  },
-                  "onlyMainContent": {
-                    "type": "boolean"
-                  },
-                  "waitFor": {
-                    "type": "integer"
-                  },
-                  "timeout": {
-                    "type": "integer"
-                  },
-                  "maxAge": {
-                    "type": "integer"
-                  },
-                  "actions": {
-                    "type": "array",
-                    "items": {
-                      "type": "object"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v2/search": {
-      "post": {
-        "summary": "Firecrawl-compatible search ({success, data:{web[]}})",
-        "responses": {
-          "200": {
-            "description": "Firecrawl response shape"
-          }
-        }
-      }
-    },
-    "/v2/map": {
-      "post": {
-        "summary": "Firecrawl-compatible map",
-        "responses": {
-          "200": {
-            "description": "{success, links[]}"
-          }
-        }
-      }
-    },
-    "/v2/crawl": {
-      "post": {
-        "summary": "Firecrawl-compatible crawl (async)",
-        "responses": {
-          "200": {
-            "description": "{success, id, url}"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "concurrency": {
-                    "type": "integer",
-                    "description": "parallel page fetches (default 4, WEBX_CRAWL_CONCURRENCY)"
-                  },
-                  "webhook_secret": {
-                    "type": "string",
-                    "description": "HMAC-SHA256 key \u2014 signs webhook payloads as sha256=\u2026 in X-Webx-Signature"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v2/crawl/{id}": {
-      "get": {
-        "summary": "Firecrawl-compatible crawl status",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success, status, total, completed, data[]}"
-          }
-        }
-      }
-    },
-    "/v2/batch/scrape": {
-      "post": {
-        "summary": "Firecrawl-compatible batch scrape (async)",
-        "responses": {
-          "200": {
-            "description": "{success, id, url}"
-          }
-        }
-      }
-    },
-    "/v2/extract": {
-      "post": {
-        "summary": "Firecrawl-compatible extract",
-        "responses": {
-          "200": {
-            "description": "{success, data}"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "async": {
-                    "type": "boolean",
-                    "description": "queue as a job \u2014 poll GET /crawl/{id}; result lands in job.result"
-                  },
-                  "webhook_url": {
-                    "type": "string"
-                  },
-                  "webhook_secret": {
-                    "type": "string",
-                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/wayback": {
-      "post": {
-        "summary": "Wayback Machine \u2014 {url} lists captures, {url, at} fetches the nearest snapshot extracted like a live page (tier_used: wayback)",
-        "responses": {
-          "200": {
-            "description": "{success, data:[snapshots] | document}"
-          },
-          "404": {
-            "description": "no captures"
-          }
-        }
-      }
-    },
-    "/keys": {
-      "post": {
-        "summary": "Create an API key \u2014 {name,role?,rpm?,concurrency?,monthly_units?} returns {key} once (sha256 stored). Free tier caps at 3 keys; WEBX_LICENSE lifts it.",
-        "responses": {
-          "200": {
-            "description": "{success,key,record}"
-          },
-          "402": {
-            "description": "free-tier key cap or unlicensed feature"
-          }
-        }
-      },
-      "get": {
-        "summary": "List API keys (admin)",
-        "responses": {
-          "200": {
-            "description": "{success,data:[keys]}"
-          }
-        }
-      }
-    },
-    "/keys/{id}": {
-      "patch": {
-        "summary": "Update a key \u2014 name/role/rpm/concurrency/monthly_units/disabled",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success}"
-          }
-        }
-      },
-      "delete": {
-        "summary": "Revoke a key",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success}"
-          }
-        }
-      }
-    },
-    "/usage": {
-      "get": {
-        "summary": "Usage report \u2014 ?days=30&key=<id>. Members see own key only; admins see all. Day-bucketed {requests,units,ms} per endpoint.",
-        "responses": {
-          "200": {
-            "description": "{success,data:[usage rows]}"
-          }
-        }
-      }
-    },
-    "/audit": {
-      "get": {
-        "summary": "Request audit trail (licensed: audit). Admin-only.",
-        "responses": {
-          "200": {
-            "description": "{success,data:[audit events]}"
-          },
-          "402": {
-            "description": "requires license"
-          }
-        }
-      }
-    },
-    "/schedules": {
-      "post": {
-        "summary": "Create a recurring job \u2014 {name, cron:\"* * * * *\", timezone?, action:\"crawl\"|\"batch\", params:{...}, webhook_url?}",
-        "responses": {
-          "200": {
-            "description": "{success,data:{schedule incl. next_run}}"
-          },
-          "400": {
-            "description": "bad cron/action"
-          }
-        }
-      },
-      "get": {
-        "summary": "List schedules",
-        "responses": {
-          "200": {
-            "description": "{success,data:[schedules]}"
-          }
-        }
-      }
-    },
-    "/schedules/{id}": {
-      "patch": {
-        "summary": "Update schedule \u2014 enabled/cron/name",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success}"
-          }
-        }
-      },
-      "delete": {
-        "summary": "Delete schedule",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "{success}"
-          }
-        }
-      }
-    },
-    "/ready": {
-      "get": {
-        "summary": "Readiness probe \u2014 store ping + render reachability (no auth)",
-        "responses": {
-          "200": {
-            "description": "ready"
-          },
-          "503": {
-            "description": "not ready \u2014 checks object lists failures"
-          }
-        }
-      }
-    },
-    "/metrics": {
-      "get": {
-        "summary": "Prometheus-format counters \u2014 http_requests_total, http_request_seconds, webx_jobs (no auth)",
-        "responses": {
-          "200": {
-            "description": "text/plain metrics"
-          }
-        }
-      }
-    },
-    "/version": {
-      "get": {
-        "summary": "Build version + commit (no auth)",
-        "responses": {
-          "200": {
-            "description": "{version, commit}"
-          }
-        }
-      }
-    },
     "/agent": {
       "post": {
-        "summary": "Goal-only extraction \u2014 find the pages, extract what's asked (Firecrawl /agent parity)",
+        "summary": "Goal-only extraction — find the pages, extract what's asked (Firecrawl /agent parity)",
         "requestBody": {
           "required": true,
           "content": {
@@ -940,13 +60,343 @@
           },
           "503": {
             "description": "async requested without a job store"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "callbacks": {
+          "jobFinished": {
+            "{$request.body#/webhook_url}": {
+              "post": {
+                "summary": "Delivered once when the job reaches a terminal state (3 attempts, exponential backoff)",
+                "parameters": [
+                  {
+                    "name": "X-Webx-Signature",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "sha256=HMAC-SHA256(\"<X-Webx-Timestamp>.<body>\", webhook_secret); present when webhook_secret is set"
+                  },
+                  {
+                    "name": "X-Webx-Timestamp",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "unix seconds when signed; reject stale values"
+                  }
+                ],
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "2XX": {
+                    "description": "acknowledged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/answer": {
+      "post": {
+        "summary": "Grounded answer with numbered citations (Exa /answer parity)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "query"
+                ],
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "num": {
+                    "type": "integer",
+                    "description": "sources to cite (default 5)"
+                  },
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "llm": {
+                    "type": "boolean",
+                    "description": "synthesize via WEBX_LLM_* — answer_type becomes \"llm\"; without a backend the response stays extractive with llm_error explaining why"
+                  },
+                  "max_tokens": {
+                    "type": "integer",
+                    "description": "evidence budget (default 3000-token equivalent)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, answer|null, answer_type, evidence_md, citations[], errors, provider_ms, cache_hit}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "summary": "Request audit trail (licensed: audit). Admin-only.",
+        "responses": {
+          "200": {
+            "description": "{success,data:[audit events]}"
+          },
+          "402": {
+            "description": "requires license"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/batch/scrape": {
+      "post": {
+        "summary": "Queue a multi-URL scrape job (≤200 urls)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "callbacks": {
+          "jobFinished": {
+            "{$request.body#/webhook_url}": {
+              "post": {
+                "summary": "Delivered once when the job reaches a terminal state (3 attempts, exponential backoff)",
+                "parameters": [
+                  {
+                    "name": "X-Webx-Signature",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "sha256=HMAC-SHA256(\"<X-Webx-Timestamp>.<body>\", webhook_secret); present when webhook_secret is set"
+                  },
+                  {
+                    "name": "X-Webx-Timestamp",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "unix seconds when signed; reject stale values"
+                  }
+                ],
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "2XX": {
+                    "description": "acknowledged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/crawl": {
+      "post": {
+        "summary": "Queue an adaptive crawl job — webhooks signed HMAC-SHA256 via webhook_secret (X-Webx-Signature)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "concurrency": {
+                    "type": "integer",
+                    "description": "parallel page fetches (default 4, WEBX_CRAWL_CONCURRENCY)"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC-SHA256 key — signs webhook payloads as sha256=… in X-Webx-Signature"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "callbacks": {
+          "jobFinished": {
+            "{$request.body#/webhook_url}": {
+              "post": {
+                "summary": "Delivered once when the job reaches a terminal state (3 attempts, exponential backoff)",
+                "parameters": [
+                  {
+                    "name": "X-Webx-Signature",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "sha256=HMAC-SHA256(\"<X-Webx-Timestamp>.<body>\", webhook_secret); present when webhook_secret is set"
+                  },
+                  {
+                    "name": "X-Webx-Timestamp",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "unix seconds when signed; reject stale values"
+                  }
+                ],
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "2XX": {
+                    "description": "acknowledged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/crawl/{id}": {
+      "get": {
+        "summary": "Job status + pages",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/crawl/{id}/cancel": {
+      "post": {
+        "summary": "Cooperatively cancel a job at the next page boundary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "cancelling"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
           }
         }
       }
     },
     "/crawl/{id}/errors": {
       "get": {
-        "summary": "Pages of a job that failed fetch \u2014 filtered view of crawl errors",
+        "summary": "Pages of a job that failed fetch — filtered view of crawl errors",
         "parameters": [
           {
             "name": "id",
@@ -960,70 +410,19 @@
         "responses": {
           "200": {
             "description": "{errors: [{url, error, status}]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
           }
         }
       }
     },
-    "/mcp": {
-      "post": {
-        "summary": "MCP streamable HTTP transport \u2014 JSON-RPC over POST, SSE-capable (claude mcp add --transport http)",
-        "responses": {
-          "200": {
-            "description": "JSON-RPC response or SSE stream"
-          }
-        }
-      }
-    },
-    "/v2/agent": {
-      "post": {
-        "summary": "Autonomous agent job (Firecrawl v2 compat)",
-        "description": "Submits a goal-driven agent job. Always async \u2014 poll GET /v2/agent/{id} or supply a webhook.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "prompt"
-                ],
-                "properties": {
-                  "prompt": {
-                    "type": "string"
-                  },
-                  "urls": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "schema": {
-                    "type": "object"
-                  },
-                  "model": {
-                    "type": "string"
-                  },
-                  "maxCredits": {
-                    "type": "integer"
-                  },
-                  "webhook": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "{success, id, statusUrl}"
-          }
-        }
-      }
-    },
-    "/v2/agent/{id}": {
+    "/crawl/{id}/events": {
       "get": {
-        "summary": "Agent job status (Firecrawl v2 compat)",
+        "summary": "SSE job progress stream",
         "parameters": [
           {
             "name": "id",
@@ -1036,7 +435,13 @@
         ],
         "responses": {
           "200": {
-            "description": "{success, status, data, expiresAt}"
+            "description": "text/event-stream"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
           }
         }
       }
@@ -1071,6 +476,222 @@
           },
           "404": {
             "description": "job not found"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/doctor": {
+      "get": {
+        "summary": "Provider diagnostics",
+        "responses": {
+          "200": {
+            "description": "provider health report"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/extract": {
+      "post": {
+        "summary": "Structured extraction — css (deterministic), schema+prompt (LLM), or type (schema.org)",
+        "responses": {
+          "200": {
+            "description": "{success, data}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "async": {
+                    "type": "boolean",
+                    "description": "queue as a job — poll GET /crawl/{id}; result lands in job.result"
+                  },
+                  "webhook_url": {
+                    "type": "string"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "http(s) URL, or a wildcard like example.com/* — wildcards map then extract in a queued job (requires async)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "callbacks": {
+          "jobFinished": {
+            "{$request.body#/webhook_url}": {
+              "post": {
+                "summary": "Delivered once when the job reaches a terminal state (3 attempts, exponential backoff)",
+                "parameters": [
+                  {
+                    "name": "X-Webx-Signature",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "sha256=HMAC-SHA256(\"<X-Webx-Timestamp>.<body>\", webhook_secret); present when webhook_secret is set"
+                  },
+                  {
+                    "name": "X-Webx-Timestamp",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "unix seconds when signed; reject stale values"
+                  }
+                ],
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "2XX": {
+                    "description": "acknowledged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Liveness probe (no auth)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/jobs": {
+      "get": {
+        "summary": "List recent jobs",
+        "responses": {
+          "200": {
+            "description": "{jobs[]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/keys": {
+      "post": {
+        "summary": "Create an API key — {name,role?,rpm?,concurrency?,monthly_units?} returns {key} once (sha256 stored). Free tier caps at 3 keys; WEBX_LICENSE lifts it.",
+        "responses": {
+          "200": {
+            "description": "{success,key,record}"
+          },
+          "402": {
+            "description": "free-tier key cap or unlicensed feature"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      },
+      "get": {
+        "summary": "List API keys (admin)",
+        "responses": {
+          "200": {
+            "description": "{success,data:[keys]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/keys/{id}": {
+      "patch": {
+        "summary": "Update a key — name/role/rpm/concurrency/monthly_units/disabled",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{success}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke a key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{success}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
           }
         }
       }
@@ -1119,6 +740,1407 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/map": {
+      "post": {
+        "summary": "Sitemap URL discovery",
+        "responses": {
+          "200": {
+            "description": "{success, links[]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "MCP streamable HTTP transport — JSON-RPC over POST, SSE-capable (claude mcp add --transport http)",
+        "responses": {
+          "200": {
+            "description": "JSON-RPC response, or an SSE stream when the client accepts text/event-stream"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "JSON-RPC 2.0 request"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Prometheus-format counters — http_requests_total, http_request_seconds, webx_jobs (no auth)",
+        "responses": {
+          "200": {
+            "description": "text/plain metrics"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This OpenAPI document",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3 JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pages/md": {
+      "get": {
+        "summary": "Serve the indexed markdown snapshot",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/markdown"
+          },
+          "404": {
+            "description": "not indexed"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/r/{url}": {
+      "get": {
+        "summary": "Jina-style reader: GET /r/<url> returns the page as markdown",
+        "responses": {
+          "200": {
+            "description": "markdown",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "402": {
+            "$ref": "#/components/responses/E402"
+          }
+        },
+        "parameters": [
+          {
+            "name": "url",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "target URL (scheme optional); the remainder of the path, so it may contain slashes"
+          },
+          {
+            "name": "X-Token-Budget",
+            "in": "header",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "approximate token cap on the markdown"
+          },
+          {
+            "name": "X-Render",
+            "in": "header",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "X-Engine",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Target-Selector",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "description": "comma-separated CSS selectors to keep"
+          },
+          {
+            "name": "X-Remove-Selector",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "description": "comma-separated CSS selectors to drop"
+          },
+          {
+            "name": "X-Wait-Ms",
+            "in": "header",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Readiness probe — store ping + render reachability (no auth)",
+        "responses": {
+          "200": {
+            "description": "ready"
+          },
+          "503": {
+            "description": "not ready — checks object lists failures"
+          }
+        }
+      }
+    },
+    "/research": {
+      "post": {
+        "summary": "Deep-research pipeline → cited report (output_schema → JSON)",
+        "responses": {
+          "200": {
+            "description": "{success, data: Report}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "async": {
+                    "type": "boolean",
+                    "description": "queue as a job — poll GET /crawl/{id}; result lands in job.result"
+                  },
+                  "webhook_url": {
+                    "type": "string"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "callbacks": {
+          "jobFinished": {
+            "{$request.body#/webhook_url}": {
+              "post": {
+                "summary": "Delivered once when the job reaches a terminal state (3 attempts, exponential backoff)",
+                "parameters": [
+                  {
+                    "name": "X-Webx-Signature",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "sha256=HMAC-SHA256(\"<X-Webx-Timestamp>.<body>\", webhook_secret); present when webhook_secret is set"
+                  },
+                  {
+                    "name": "X-Webx-Timestamp",
+                    "in": "header",
+                    "schema": {
+                      "type": "string"
+                    },
+                    "description": "unix seconds when signed; reject stale values"
+                  }
+                ],
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "2XX": {
+                    "description": "acknowledged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/schedules": {
+      "post": {
+        "summary": "Create a recurring job — {name, cron:\"* * * * *\", timezone?, action:\"crawl\"|\"batch\", params:{...}, webhook_url?}",
+        "responses": {
+          "200": {
+            "description": "{success,data:{schedule incl. next_run}}"
+          },
+          "400": {
+            "description": "bad cron/action"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      },
+      "get": {
+        "summary": "List schedules",
+        "responses": {
+          "200": {
+            "description": "{success,data:[schedules]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/schedules/{id}": {
+      "patch": {
+        "summary": "Update schedule — enabled/cron/name",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{success}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{success}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/scrape": {
+      "post": {
+        "summary": "Fetch a page → clean markdown + metadata",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrapeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, data: Document}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrapeResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "target refused by SSRF/domain policy"
+          },
+          "502": {
+            "description": "upstream fetch failed"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/search": {
+      "post": {
+        "summary": "Fused multi-provider search (Exa-parity filters + contents)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "query"
+                ],
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "site": {
+                    "type": "string"
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "only results under these domains (Exa includeDomains)"
+                  },
+                  "exclude_domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "after": {
+                    "type": "string",
+                    "description": "RFC3339 or YYYY-MM-DD — drop results published earlier (Exa startPublishedDate)"
+                  },
+                  "before": {
+                    "type": "string",
+                    "description": "RFC3339 or YYYY-MM-DD (Exa endPublishedDate)"
+                  },
+                  "topic": {
+                    "type": "string",
+                    "description": "\"news\" boosts freshness + news-category providers"
+                  },
+                  "lang": {
+                    "type": "string"
+                  },
+                  "exact": {
+                    "type": "boolean",
+                    "description": "phrase-match the query verbatim"
+                  },
+                  "scrape": {
+                    "type": "boolean",
+                    "description": "fetch each result's page → content + highlights"
+                  },
+                  "scrape_chars": {
+                    "type": "integer",
+                    "description": "cap per-result content chars"
+                  },
+                  "highlights_only": {
+                    "type": "boolean",
+                    "description": "populate highlights without full content (token-saver)"
+                  },
+                  "rerank": {
+                    "type": "boolean",
+                    "description": "re-sort by scraped-content relevance (needs scrape)"
+                  },
+                  "render": {
+                    "type": "boolean"
+                  },
+                  "auto_render": {
+                    "type": "boolean",
+                    "description": "escalate scrapes on JS-shells/bot-walls"
+                  },
+                  "browser": {
+                    "type": "boolean"
+                  },
+                  "session": {
+                    "type": "string"
+                  },
+                  "semantic": {
+                    "type": "boolean",
+                    "description": "index provider: fuse FTS5 with embedding cosine (needs WEBX_EMBED_*)"
+                  },
+                  "depth": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "basic",
+                      "advanced"
+                    ],
+                    "description": "result tier — fast: cache+free providers only; advanced: more providers + inline scrape + rerank (Tavily search_depth)"
+                  },
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "web",
+                        "news",
+                        "images"
+                      ]
+                    },
+                    "description": "result verticals — default [web]"
+                  },
+                  "subpages": {
+                    "type": "integer",
+                    "description": "per top result, also fetch N matching subpages (Exa subpages)"
+                  },
+                  "subpage_target": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "keywords steering which subpages are picked"
+                  },
+                  "collection": {
+                    "type": "string",
+                    "description": "named local-index corpus to include in results"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, data: Result[], errors, provider_ms, cache_hit}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/similar": {
+      "post": {
+        "summary": "Find pages like a URL (Exa findSimilar)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "web": {
+                    "type": "boolean",
+                    "description": "distill the page's signature and search live providers — works on URLs never indexed; default (false) searches the local FTS index"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, data, errors?}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/usage": {
+      "get": {
+        "summary": "Usage report — ?days=30&key=<id>. Members see own key only; admins see all. Day-bucketed {requests,units,ms} per endpoint.",
+        "responses": {
+          "200": {
+            "description": "{success,data:[usage rows]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/agent": {
+      "post": {
+        "summary": "Autonomous agent job (Firecrawl v2 compat) (/v1 alias)",
+        "description": "Submits a goal-driven agent job. Always async — poll GET /v2/agent/{id} or supply a webhook.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "prompt"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "urls": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "schema": {
+                    "type": "object"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "maxCredits": {
+                    "type": "integer"
+                  },
+                  "webhook": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, id, statusUrl}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/agent/{id}": {
+      "get": {
+        "summary": "Agent job status (Firecrawl v2 compat) (/v1 alias)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/batch/scrape": {
+      "post": {
+        "summary": "Firecrawl-compatible batch scrape (async) (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/batch/scrape/{id}": {
+      "get": {
+        "summary": "Firecrawl-compatible batch scrape status (/v1 alias)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/crawl": {
+      "post": {
+        "summary": "Firecrawl-compatible crawl (async) (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "concurrency": {
+                    "type": "integer",
+                    "description": "parallel page fetches (default 4, WEBX_CRAWL_CONCURRENCY)"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC-SHA256 key — signs webhook payloads as sha256=… in X-Webx-Signature"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/crawl/{id}": {
+      "get": {
+        "summary": "Firecrawl-compatible crawl status (/v1 alias)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/extract": {
+      "post": {
+        "summary": "Firecrawl-compatible extract (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "{success, data}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "async": {
+                    "type": "boolean",
+                    "description": "queue as a job — poll GET /crawl/{id}; result lands in job.result"
+                  },
+                  "webhook_url": {
+                    "type": "string"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/map": {
+      "post": {
+        "summary": "Firecrawl-compatible map (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "{success, links[]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v1/scrape": {
+      "post": {
+        "summary": "Firecrawl-compatible scrape ({success, data:{markdown, metadata}}) (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "Firecrawl response shape"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "formats": {
+                    "type": "array",
+                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}, {\"type\":\"highlights\",\"query\":\"...\"} (data.highlights: string[]) and {\"type\":\"question\",\"question\":\"...\"} (data.answer: string|null). Either replaces data.markdown unless \"markdown\" is also listed",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "onlyMainContent": {
+                    "type": "boolean"
+                  },
+                  "waitFor": {
+                    "type": "integer"
+                  },
+                  "timeout": {
+                    "type": "integer"
+                  },
+                  "maxAge": {
+                    "type": "integer"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/search": {
+      "post": {
+        "summary": "Firecrawl-compatible search ({success, data:{web[]}}) (/v1 alias)",
+        "responses": {
+          "200": {
+            "description": "Firecrawl response shape"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/agent": {
+      "post": {
+        "summary": "Autonomous agent job (Firecrawl v2 compat)",
+        "description": "Submits a goal-driven agent job. Always async — poll GET /v2/agent/{id} or supply a webhook.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "prompt"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "urls": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "schema": {
+                    "type": "object"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "maxCredits": {
+                    "type": "integer"
+                  },
+                  "webhook": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{success, id, statusUrl}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/agent/{id}": {
+      "get": {
+        "summary": "Agent job status (Firecrawl v2 compat)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/batch/scrape": {
+      "post": {
+        "summary": "Firecrawl-compatible batch scrape (async)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/batch/scrape/{id}": {
+      "get": {
+        "summary": "Firecrawl-compatible batch scrape status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/crawl": {
+      "post": {
+        "summary": "Firecrawl-compatible crawl (async)",
+        "responses": {
+          "200": {
+            "description": "{success, id, url}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "concurrency": {
+                    "type": "integer",
+                    "description": "parallel page fetches (default 4, WEBX_CRAWL_CONCURRENCY)"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC-SHA256 key — signs webhook payloads as sha256=… in X-Webx-Signature"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/crawl/{id}": {
+      "get": {
+        "summary": "Firecrawl-compatible crawl status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "job status, a window of pages, and next_cursor when more remain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/extract": {
+      "post": {
+        "summary": "Firecrawl-compatible extract",
+        "responses": {
+          "200": {
+            "description": "{success, data}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "async": {
+                    "type": "boolean",
+                    "description": "queue as a job — poll GET /crawl/{id}; result lands in job.result"
+                  },
+                  "webhook_url": {
+                    "type": "string"
+                  },
+                  "webhook_secret": {
+                    "type": "string",
+                    "description": "HMAC key for signed webhook (X-Webx-Signature)"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/map": {
+      "post": {
+        "summary": "Firecrawl-compatible map",
+        "responses": {
+          "200": {
+            "description": "{success, links[]}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/v2/scrape": {
+      "post": {
+        "summary": "Firecrawl-compatible scrape ({success, data:{markdown, metadata}})",
+        "responses": {
+          "200": {
+            "description": "Firecrawl response shape"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "formats": {
+                    "type": "array",
+                    "description": "Format names (\"markdown\",\"html\",\"links\",\"screenshot\",\"summary\",\"json\") or objects: {\"type\":\"screenshot\",\"fullPage\":bool,\"quality\":int,\"viewport\":{\"width\":int,\"height\":int}} and {\"type\":\"json\",\"schema\":{...},\"prompt\":\"...\"}, {\"type\":\"highlights\",\"query\":\"...\"} (data.highlights: string[]) and {\"type\":\"question\",\"question\":\"...\"} (data.answer: string|null). Either replaces data.markdown unless \"markdown\" is also listed",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "onlyMainContent": {
+                    "type": "boolean"
+                  },
+                  "waitFor": {
+                    "type": "integer"
+                  },
+                  "timeout": {
+                    "type": "integer"
+                  },
+                  "maxAge": {
+                    "type": "integer"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/search": {
+      "post": {
+        "summary": "Firecrawl-compatible search ({success, data:{web[]}})",
+        "responses": {
+          "200": {
+            "description": "Firecrawl response shape"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/verify": {
+      "post": {
+        "summary": "Fact-check a claim → verdict + cited sources",
+        "responses": {
+          "200": {
+            "description": "{success, data: Verdict}"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          }
+        }
+      }
+    },
+    "/version": {
+      "get": {
+        "summary": "Build version + commit (no auth)",
+        "responses": {
+          "200": {
+            "description": "{version, commit}"
+          }
+        }
+      }
+    },
+    "/wayback": {
+      "post": {
+        "summary": "Wayback Machine — {url} lists captures, {url, at} fetches the nearest snapshot extracted like a live page (tier_used: wayback)",
+        "responses": {
+          "200": {
+            "description": "{success, data:[snapshots] | document}"
+          },
+          "404": {
+            "description": "no captures"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
           }
         }
       }
@@ -1159,9 +2181,27 @@
                 "branding",
                 "chunks",
                 "a11y",
-                "agent_ready"
+                "agent_ready",
+                "highlights",
+                "question"
               ]
             }
+          },
+          "query": {
+            "type": "string",
+            "description": "Shorthand for highlights_query: with formats:[\"highlights\"] returns only the passages relevant to this query"
+          },
+          "highlights_query": {
+            "type": "string",
+            "description": "Query for the highlights format (max 10000 chars); wins over query"
+          },
+          "question": {
+            "type": "string",
+            "description": "Question for the question format (max 10000 chars): highlights, then an LLM answer grounded in them with [n] citations (answer is null when no WEBX_LLM_* is configured)"
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Token budget for highlights/question evidence (default 2000); also caps returned markdown at ~4 chars/token"
           },
           "browser": {
             "type": "boolean"
@@ -1255,7 +2295,7 @@
           },
           "max_age": {
             "type": "integer",
-            "description": "ms \u2014 serve the cached index copy when fresh"
+            "description": "ms — serve the cached index copy when fresh"
           },
           "change_tracking": {
             "type": "boolean"
@@ -1267,11 +2307,11 @@
               "light",
               "lightpanda"
             ],
-            "description": "render engine \u2014 light = Lightpanda over CDP"
+            "description": "render engine — light = Lightpanda over CDP"
           },
           "cookies": {
             "type": "string",
-            "description": "Netscape cookies.txt CONTENT (not a path) \u2014 carries an SSO'd session"
+            "description": "Netscape cookies.txt CONTENT (not a path) — carries an SSO'd session"
           },
           "retry_after": {
             "type": "boolean",
@@ -1279,7 +2319,7 @@
           },
           "zdr": {
             "type": "boolean",
-            "description": "zero data retention \u2014 skip all persistence (enterprise license)"
+            "description": "zero data retention — skip all persistence (enterprise license)"
           },
           "screenshot_options": {
             "type": "object",
@@ -1303,7 +2343,7 @@
                 }
               }
             },
-            "description": "screenshot tuning \u2014 requires formats:['screenshot'] + render"
+            "description": "screenshot tuning — requires formats:['screenshot'] + render"
           },
           "lang": {
             "type": "string",
@@ -1339,7 +2379,7 @@
           },
           "payment": {
             "type": "object",
-            "description": "x402/AP2 gate details when code=payment_required \u2014 {protocol, required, accepts, price}"
+            "description": "x402/AP2 gate details when code=payment_required — {protocol, required, accepts, price}"
           }
         }
       },
@@ -1357,6 +2397,53 @@
               },
               "fit_markdown": {
                 "type": "string"
+              },
+              "highlights": {
+                "type": "array",
+                "description": "Verbatim query-relevant passages in document order (highlights format)",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "heading_path": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              "answer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Answer grounded in the highlights with [n] citations (question format); null without an LLM"
+              },
+              "citations": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "unverified_citations": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "tokens_full": {
+                "type": "integer",
+                "description": "Estimated tokens of the whole page"
+              },
+              "tokens_returned": {
+                "type": "integer"
+              },
+              "tokens_saved": {
+                "type": "integer"
               },
               "html": {
                 "type": "string"
@@ -1448,6 +2535,216 @@
           },
           "warning": {
             "type": "string"
+          }
+        }
+      },
+      "PageCursor": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "count": {
+                "type": "integer"
+              }
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "present when more pages may exist; pass as ?cursor="
+          },
+          "next_offset": {
+            "type": "integer",
+            "description": "offset-mode equivalent of next_cursor"
+          }
+        }
+      },
+      "WebhookEvent": {
+        "type": "object",
+        "description": "POSTed to webhook_url when a job reaches a terminal state",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          },
+          "completed": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "JobId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000
+        },
+        "description": "max pages to return (default 500, capped at 5000)"
+      },
+      "Offset": {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "description": "page offset (back-compat; prefer cursor, which costs the same on every page)"
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "opaque keyset cursor: pass the previous response's next_cursor to read the next window"
+      }
+    },
+    "headers": {
+      "WebhookSignature": {
+        "description": "sha256=<hex> HMAC-SHA256 of \"<X-Webx-Timestamp>.<raw body>\" keyed with the job's webhook_secret (sent only when a secret is set)",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "WebhookTimestamp": {
+        "description": "unix seconds when the delivery was signed; reject stale values to stop replays",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestId": {
+        "description": "request correlation id (an inbound X-Request-Id is honored)",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RetryAfter": {
+        "description": "seconds to wait before retrying",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "responses": {
+      "E400": {
+        "description": "malformed request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "E401": {
+        "description": "missing or invalid API key",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "E402": {
+        "description": "quota_exceeded, or a license-gated feature (body carries upgrade URL)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "E403": {
+        "description": "target refused by the SSRF / domain policy (blocked_by_policy)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "E404": {
+        "description": "not found (or owned by another tenant)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "E429": {
+        "description": "rate_limited or concurrency_limit",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        }
+      },
+      "E503": {
+        "description": "no job store attached, or the server is draining",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
           }
         }
       }

@@ -94,8 +94,14 @@ var baseProviderWeights = map[string]float64{
 // weightsFor adjusts base weights for the query kind — this is where "search
 // tuned for coding agents" lives.
 func weightsFor(kind QueryKind) map[string]float64 {
-	w := make(map[string]float64, len(baseProviderWeights))
-	for k, v := range baseProviderWeights {
+	return kindWeights(kind, ActiveWeights().Providers)
+}
+
+// kindWeights applies the hand-tuned per-kind multipliers on top of a base
+// provider table (the defaults, or learned weights).
+func kindWeights(kind QueryKind, base map[string]float64) map[string]float64 {
+	w := make(map[string]float64, len(base))
+	for k, v := range base {
 		w[k] = v
 	}
 	switch kind {

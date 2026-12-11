@@ -48,7 +48,6 @@ func TestDeleteOlderThan(t *testing.T) {
 }
 
 func TestPathFor(t *testing.T) {
-	t.Setenv("WEBX_INDEX_DB", "")
 	if got := PathFor(""); got == "" {
 		t.Fatal("empty collection should give default")
 	}

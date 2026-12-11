@@ -5,9 +5,15 @@ name: publish-sdks
 # once configured (see docs/LAUNCH.md):
 #   gh variable set PYPI_ENABLED --body true   # after PyPI trusted publishing is set up
 #   gh variable set NPM_ENABLED --body true    # after `gh secret set NPM_TOKEN`
+#
+# Each SDK's package version must equal the tag (v0.2.0 → 0.2.0); the job
+# fails before building otherwise, so a registry never gets a mislabeled release.
 on:
   push:
     tags: ["v*"]
+
+permissions:
+  contents: read
 
 jobs:
   pypi:
@@ -15,31 +21,55 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
+      contents: read
       id-token: write # PyPI trusted publishing — no API token to leak
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with: { python-version: "3.12" }
-      # Version from the tag keeps pyproject.toml honest — bump it in the
-      # package before tagging or this step refuses to diverge.
+      - name: tag must match sdk/python version
+        run: |
+          pkg=$(python -c 'import tomllib; print(tomllib.load(open("sdk/python/pyproject.toml","rb"))["project"]["version"])')
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$pkg" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME != sdk/python version $pkg"; exit 1
+          fi
+      - name: test
+        working-directory: sdk/python
+        run: python -m unittest
       - name: build
         working-directory: sdk/python
         run: |
           python -m pip install --upgrade pip build
           python -m build
       - name: publish
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: sdk/python/dist/
 
   npm:
     if: vars.NPM_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: npm
+    permissions:
+      contents: read
+      id-token: write # required by `npm publish --provenance` (OIDC attestation)
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           registry-url: "https://registry.npmjs.org"
+      - name: tag must match sdk/javascript version
+        run: |
+          pkg=$(node -p "require('./sdk/javascript/package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$pkg" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME != sdk/javascript version $pkg"; exit 1
+          fi
+      - name: test
+        working-directory: sdk/javascript
+        run: npm test
       - name: publish
         working-directory: sdk/javascript
         run: npm publish --provenance --access public

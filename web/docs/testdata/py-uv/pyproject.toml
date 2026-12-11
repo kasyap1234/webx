@@ -1,0 +1,18 @@
+[project]
+name = "svc"
+description = """
+multi-line
+description with "quotes" and [brackets]
+"""
+dependencies = [
+  "fastapi>=0.110,<1",
+  "httpx[http2]==0.27.0",  # comment
+  "Pydantic_Core ~= 2.0; python_version >= '3.9'",
+  "mylib @ https://example.com/mylib.whl",
+]
+
+[project.optional-dependencies]
+extra = ["rich>=13"]
+
+[dependency-groups]
+dev = ["pytest>=8"]

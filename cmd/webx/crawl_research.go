@@ -90,7 +90,6 @@ var (
 	cDepth     int
 	cTarget    int
 	cThreshold float64
-	cFormat    string
 	cRobots    bool
 	cIncPaths  []string
 	cExcPaths  []string
@@ -103,7 +102,7 @@ func runCrawl(cmd *cobra.Command, args []string) error {
 	}
 	var embedder func(context.Context, string) ([]float32, error)
 	if cSemantic {
-		embedder = index.EmbedderFromEnv()
+		embedder = index.Embedder()
 		if embedder == nil {
 			return fmt.Errorf("--semantic needs WEBX_EMBED_MODEL (+optional WEBX_EMBED_BASE/KEY)")
 		}
@@ -124,7 +123,7 @@ func runCrawl(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	switch cFormat {
+	switch format {
 	case "json":
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")

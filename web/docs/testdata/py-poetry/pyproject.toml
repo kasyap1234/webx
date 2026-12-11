@@ -1,0 +1,8 @@
+[tool.poetry.dependencies]
+python = "^3.11"
+django = "^5.0"
+local = { path = "../local" }
+sqlalchemy = { version = "^2.0.30", extras = ["asyncio"] }
+
+[tool.poetry.group.dev.dependencies]
+black = "24.4.2"

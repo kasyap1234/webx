@@ -43,7 +43,7 @@
 				class="pill pill-primary"
 				class:copied
 				onclick={copyInstall}
-				aria-label="get started — copies the go install command"
+				aria-label="get started — copies the homebrew install command"
 			>
 				{copied ? 'copied' : 'get started'}
 			</button>

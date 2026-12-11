@@ -29,7 +29,7 @@ func Diagnose(ctx context.Context, probe string) []Health {
 		p := makeP()
 		h := Health{Name: name}
 		if name == "index" {
-			path := index.DefaultPathEnv()
+			path := index.ConfiguredPath()
 			if !index.Exists(path) {
 				h.Note = "no index file — run `webx index <domain>`"
 				hs = append(hs, h)

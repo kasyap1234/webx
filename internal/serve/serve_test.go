@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,7 +24,7 @@ func testServer(t *testing.T) (*httptest.Server, store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	srv := httptest.NewServer(New(st).Mux)
+	srv := httptest.NewServer(newServer(t, st).Mux)
 	t.Cleanup(srv.Close)
 	return srv, st
 }
@@ -114,7 +115,7 @@ func TestBatchJobRuns(t *testing.T) {
 		t.Fatalf("job = %+v", job)
 	}
 	// Claim + run inline (worker path without the goroutine loop)
-	claimed, err := st.ClaimJob(context.Background())
+	claimed, err := st.ClaimJob(context.Background(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,13 +128,8 @@ func TestBatchJobRuns(t *testing.T) {
 }
 
 func TestAuthMiddleware(t *testing.T) {
-	t.Setenv("WEBX_API_KEY", "sekrit")
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "jobs.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	srv := httptest.NewServer(New(st).Handler())
+	st := mustStore(t)
+	srv := httptest.NewServer(newServerWith(t, st, Options{APIKey: "sekrit"}).Handler())
 	defer srv.Close()
 
 	get := func(path, auth string) int {
@@ -305,7 +301,7 @@ func TestAnswerExtractive(t *testing.T) {
 func TestAnswerLLMUnavailableHonest(t *testing.T) {
 	// llm:true with an unreachable backend must degrade honestly, not
 	// fabricate — answer stays null, llm_error explains why.
-	t.Setenv("WEBX_LLM_BASE", "http://127.0.0.1:1")
+	testconf.Update(t, fetch.Configure, func(s *fetch.Settings) { s.LLM.Base = "http://127.0.0.1:1" })
 	stubSearch(t, func(_ context.Context, _ search.Request) *search.Response {
 		return &search.Response{Results: []search.Result{
 			{Title: "T", URL: "https://t.example/", Snippet: "s"},
@@ -347,7 +343,7 @@ func TestSearchFiltersPassthrough(t *testing.T) {
 	if !got.Exact || !got.HighlightsOnly || !got.AutoRender || !got.Browser || !got.Semantic {
 		t.Fatalf("flags lost: %+v", got)
 	}
-	if got.Topic != "news" || got.Lang != "fr" || got.Session != "s1" || got.ScrapeChars != 100 {
+	if got.Topic != "news" || got.Lang != "fr" || got.Session != "anon_s1" || got.ScrapeChars != 100 {
 		t.Fatalf("fields lost: %+v", got)
 	}
 }

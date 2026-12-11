@@ -1,7 +1,9 @@
 // Package cron is a minimal 5-field cron parser — schedules fire on minute
 // granularity, which is all server-side recurring crawls need. Supports:
 // "*", "*/n", "n", "a-b", "a-b/n", comma lists, and names aren't supported
-// (numbers only — keeps the grammar honest).
+// (numbers only — keeps the grammar honest). Day matching follows Vixie
+// cron: when both day-of-month and day-of-week are restricted, a day
+// matches if EITHER does; otherwise both must match.
 package cron
 
 import (
@@ -18,12 +20,8 @@ type Schedule struct {
 }
 
 type field struct {
-	vals  map[int]bool
-	min   int
-	max   int
-	any   bool
-	step  int
-	start int
+	vals map[int]bool
+	star bool // spec began with "*" — unrestricted for Vixie's DOM/DOW rule
 }
 
 // Parse compiles a 5-field expression + optional IANA timezone.
@@ -32,7 +30,7 @@ func Parse(expr, tzname string) (*Schedule, error) {
 	if len(parts) != 5 {
 		return nil, fmt.Errorf("cron: want 5 fields, got %d", len(parts))
 	}
-	ranges := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 6}}
+	ranges := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
 	s := &Schedule{tz: time.UTC}
 	if tzname != "" {
 		loc, err := time.LoadLocation(tzname)
@@ -57,11 +55,15 @@ func Parse(expr, tzname string) (*Schedule, error) {
 	if s.dow, err = parseField(parts[4], ranges[4]); err != nil {
 		return nil, err
 	}
+	if s.dow.vals[7] { // 7 is Sunday, same as 0
+		s.dow.vals[0] = true
+		delete(s.dow.vals, 7)
+	}
 	return s, nil
 }
 
 func parseField(spec string, bounds [2]int) (*field, error) {
-	f := &field{vals: map[int]bool{}, min: bounds[0], max: bounds[1]}
+	f := &field{vals: map[int]bool{}, star: strings.HasPrefix(spec, "*")}
 	for _, item := range strings.Split(spec, ",") {
 		step := 1
 		base := item
@@ -76,7 +78,6 @@ func parseField(spec string, bounds [2]int) (*field, error) {
 		lo, hi := bounds[0], bounds[1]
 		switch {
 		case base == "*":
-			f.any = true
 		case strings.Contains(base, "-"):
 			ab := strings.SplitN(base, "-", 2)
 			a, e1 := strconv.Atoi(ab[0])
@@ -102,25 +103,39 @@ func parseField(spec string, bounds [2]int) (*field, error) {
 	return f, nil
 }
 
-// Next returns the first time strictly after `from` matching the schedule.
-// Minute-iteration bounded at ~2 years — a pathological "0 0 29 2 *" still
-// resolves.
+// searchHorizon bounds Next: a pathological "0 0 29 2 *" still resolves
+// (leap years are ≤8 years apart), "0 0 31 2 *" never does.
+const searchHorizon = 8 * 366 * 24 * time.Hour
+
+// Next returns the first time strictly after `from` matching the schedule,
+// or the zero time if none exists within the search horizon (an impossible
+// date such as Feb 31). It skips whole months/days/hours that cannot match
+// instead of stepping minute by minute.
 func (s *Schedule) Next(from time.Time) time.Time {
 	t := from.In(s.tz).Truncate(time.Minute).Add(time.Minute)
-	for i := 0; i < 2*366*24*60; i++ {
-		if s.match(t) {
+	limit := t.Add(searchHorizon)
+	for t.Before(limit) {
+		switch {
+		case !s.mon.vals[int(t.Month())]:
+			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, s.tz)
+		case !s.dayMatches(t):
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, s.tz)
+		case !s.hour.vals[t.Hour()]:
+			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, s.tz)
+		case !s.min.vals[t.Minute()]:
+			t = t.Add(time.Minute)
+		default:
 			return t
 		}
-		t = t.Add(time.Minute)
 	}
 	return time.Time{}
 }
 
-func (s *Schedule) match(t time.Time) bool {
-	_, _, _ = t.Date()
-	return s.min.vals[t.Minute()] &&
-		s.hour.vals[t.Hour()] &&
-		s.dom.vals[t.Day()] &&
-		s.mon.vals[int(t.Month())] &&
-		s.dow.vals[int(t.Weekday())]
+// dayMatches applies Vixie's DOM/DOW rule.
+func (s *Schedule) dayMatches(t time.Time) bool {
+	dom, dow := s.dom.vals[t.Day()], s.dow.vals[int(t.Weekday())]
+	if !s.dom.star && !s.dow.star {
+		return dom || dow
+	}
+	return dom && dow
 }

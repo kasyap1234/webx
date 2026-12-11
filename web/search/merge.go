@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,23 +14,48 @@ import (
 // used by Elasticsearch/OpenSearch. Higher values flatten rank influence.
 const rrfK = 60.0
 
-// fuse merges provider result lists via weighted reciprocal rank fusion,
-// dedupes by normalized URL, applies domain priors, then filters and sorts.
+// fuse merges provider result lists with the active (default or learned)
+// weights. See fuseWith.
 func fuse(lists map[string][]Result, req Request) []Result {
+	return fuseWith(lists, req, ActiveWeights())
+}
+
+// Fuse is the exported fusion entry point — eval uses it to re-rank cached
+// provider lists under candidate weights without touching the network.
+func Fuse(lists map[string][]Result, req Request, w *Weights) []Result {
+	if w == nil {
+		w = ActiveWeights()
+	}
+	return fuseWith(lists, req, w)
+}
+
+// fuseWith merges provider result lists via weighted reciprocal rank fusion,
+// dedupes by normalized URL (the returned URL stays the original, not the
+// key), applies domain priors, then filters and sorts. It is deterministic:
+// providers are visited in name order and ties break on URL.
+func fuseWith(lists map[string][]Result, req Request, w *Weights) []Result {
 	type merged struct {
 		Result
 		score float64
 	}
-	byKey := map[string]*merged{}
+	byKey := make(map[string]*merged, 64)
 	kind := Classify(req.Query)
-	weights := weightsFor(kind)
+	weights := kindWeights(kind, w.Providers)
 
-	// bm25BlendW scales provider-native scores (index bm25) when blended into
-	// the RRF sum — ~0.3 of a rank-1 vote so strong full-text matches matter
-	// without letting one provider's score scale dominate rank evidence.
-	const bm25BlendW = 0.3
+	providers := make([]string, 0, len(lists))
+	for p := range lists {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
 
-	for provider, results := range lists {
+	// A provider-native score (index bm25) is blended in as a fraction of that
+	// provider's rank-1 RRF vote: the same scale as the rank evidence, so a
+	// strong full-text match can break ties but can never outvote several
+	// providers agreeing on the top rank.
+	rankOneVote := 1.0 / (rrfK + 1.0)
+
+	for _, provider := range providers {
+		results := lists[provider]
 		pw := weights[provider]
 		if pw == 0 {
 			pw = 1.0
@@ -47,23 +73,15 @@ func fuse(lists map[string][]Result, req Request) []Result {
 			}
 			contribution := pw / (rrfK + float64(i) + 1.0)
 			if maxRaw > 0 && r.RawScore > 0 {
-				contribution += bm25BlendW * pw * r.RawScore / maxRaw
+				contribution += w.BM25Blend * pw * (r.RawScore / maxRaw) * rankOneVote
 			}
 			m, ok := byKey[key]
 			if !ok {
 				m = &merged{Result: r}
-				m.URL = key
 				m.Sources = []string{provider}
 				byKey[key] = m
 			} else {
-				dup := false
-				for _, s := range m.Sources {
-					if s == provider {
-						dup = true
-						break
-					}
-				}
-				if !dup {
+				if !slices.Contains(m.Sources, provider) {
 					m.Sources = append(m.Sources, provider)
 				}
 				if len(r.Title) > len(m.Title) {
@@ -75,6 +93,9 @@ func fuse(lists map[string][]Result, req Request) []Result {
 				if m.Published.IsZero() {
 					m.Published = r.Published
 				}
+				if preferURL(r.URL, m.URL) {
+					m.URL = r.URL
+				}
 			}
 			m.score += contribution
 		}
@@ -82,10 +103,17 @@ func fuse(lists map[string][]Result, req Request) []Result {
 
 	qTerms := queryTerms(req.Query)
 	out := make([]Result, 0, len(byKey))
-	for _, m := range byKey {
+	for key, m := range byKey {
 		r := m.Result
-		score := m.score * domainBoost(keyURLHost(r.URL))
-		score *= titleMatchBoost(r.Title, qTerms)
+		score := m.score
+		if b := domainBoost(keyURLHost(key)); b != 1 && w.DomainPrior != 0 {
+			if w.DomainPrior == 1 {
+				score *= b
+			} else {
+				score *= math.Pow(b, w.DomainPrior)
+			}
+		}
+		score *= 1 + (titleMatchBoost(r.Title, qTerms)-1)*w.TitleMatch
 		if kind == KindFresh || req.Topic == "news" {
 			score *= freshnessFactor(r.Published)
 		}
@@ -107,11 +135,28 @@ func fuse(lists map[string][]Result, req Request) []Result {
 		}
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	// Map iteration order is random: break score ties on URL so the same
+	// input always yields the same ranking.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].URL < out[j].URL
+	})
 	if len(out) > req.Num {
 		out = out[:req.Num]
 	}
 	return out
+}
+
+// preferURL decides which spelling of a deduped URL to surface: the shortest
+// (fewest tracking params / trailing noise), then lexicographic, so the
+// choice does not depend on provider arrival order.
+func preferURL(cand, cur string) bool {
+	if len(cand) != len(cur) {
+		return len(cand) < len(cur)
+	}
+	return cand < cur
 }
 
 // trackingParams are dropped before dedup so the same article shared with
@@ -286,14 +331,20 @@ func freshnessFactor(p time.Time) float64 {
 
 var boostedPrefixes = []string{"docs.", "developer.", "dev.", "learn.", "wiki.", "reference.", "api."}
 
+// domainBoost returns the authority multiplier for host. The longest
+// matching domain suffix in the table wins (docs.github.com beats github.com),
+// found by walking the host's labels from most to least specific, with no map
+// iteration, so the result is deterministic.
 func domainBoost(host string) float64 {
-	if b, ok := domainBoostTable[host]; ok {
-		return b
-	}
-	for h, b := range domainBoostTable {
-		if strings.HasSuffix(host, "."+h) {
+	for h := host; h != ""; {
+		if b, ok := domainBoostTable[h]; ok {
 			return b
 		}
+		_, rest, found := strings.Cut(h, ".")
+		if !found {
+			break
+		}
+		h = rest
 	}
 	for _, p := range boostedPrefixes {
 		if strings.HasPrefix(host, p) {

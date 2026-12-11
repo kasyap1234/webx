@@ -40,13 +40,14 @@ func enrich(ctx context.Context, results []Result, req Request) ([]Result, int) 
 				Session:    req.Session,
 				Render:     req.Render,
 				AutoRender: req.AutoRender,
+				Policy:     req.Policy,
 			})
 			if err != nil {
 				return
 			}
 			md := doc.Markdown
 			if req.ScrapeChars > 0 && len(md) > req.ScrapeChars {
-				md = md[:req.ScrapeChars]
+				md = index.TruncateUTF8(md, req.ScrapeChars)
 			}
 			if !req.HighlightsOnly {
 				r.Content = md
@@ -77,7 +78,7 @@ func enrich(ctx context.Context, results []Result, req Request) ([]Result, int) 
 // the query. With an embedder configured it's semantic cosine (query ×
 // content, one batch call); otherwise it falls back to lexical coverage.
 func rerankResults(ctx context.Context, results []Result, req Request, contents map[int]string) {
-	if eb := index.EmbedBatchFromEnv(); eb != nil {
+	if eb := index.EmbedBatch(); eb != nil {
 		texts := make([]string, 0, len(results)+1)
 		idxs := make([]int, 0, len(results))
 		texts = append(texts, req.Query)
@@ -87,7 +88,7 @@ func rerankResults(ctx context.Context, results []Result, req Request, contents 
 				md = r.Title + " " + r.Snippet
 			}
 			if len(md) > 2000 {
-				md = md[:2000]
+				md = index.TruncateUTF8(md, 2000)
 			}
 			texts = append(texts, md)
 			idxs = append(idxs, i)
@@ -165,7 +166,7 @@ func extractHighlights(markdown, query string, n int) []string {
 		s := blockScore(b, terms)
 		if s > 0 {
 			if len(b) > 600 {
-				b = b[:600] + "…"
+				b = index.TruncateEllipsis(b, 600)
 			}
 			cands = append(cands, scored{b, s})
 		}

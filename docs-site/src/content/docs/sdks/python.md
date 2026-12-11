@@ -1,10 +1,11 @@
 ---
 title: Python SDK
-description: pip install webx-sdk — zero-dependency client for any webx server.
+description: Zero-dependency Python client for any webx server — install from a checkout today, PyPI once published.
 ---
 
 ```bash
-pip install webx-sdk
+pip install ./sdk/python      # from a checkout of the repo — works today
+pip install webx-sdk          # once published to PyPI
 ```
 
 Zero dependencies — stdlib `urllib` only. Works in sandboxes, lambdas, and anywhere you can't install heavy clients. Import as `webx_sdk`:

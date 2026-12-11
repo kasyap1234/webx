@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -24,13 +23,6 @@ type ghResponse struct {
 		Language    string `json:"language"`
 		UpdatedAt   string `json:"updated_at"`
 	} `json:"items"`
-}
-
-func githubToken() string {
-	if t := os.Getenv("WEBX_GITHUB_TOKEN"); t != "" {
-		return t
-	}
-	return os.Getenv("GITHUB_TOKEN")
 }
 
 func (g *github) Search(ctx context.Context, req Request) ([]Result, error) {

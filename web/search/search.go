@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/kasyap1234/webx/web/index"
+	"github.com/kasyap1234/webx/web/netguard"
 )
 
 // Request configures a metasearch query.
@@ -37,7 +38,10 @@ type Request struct {
 	Render         bool      // render every result page via Chrome when scraping
 	AutoRender     bool      // escalate to Chrome only on detected JS-shells
 	Semantic       bool      // index provider: fuse FTS5 with embedding cosine (needs WEBX_EMBED_MODEL)
-	Fresh          bool      // bypass the fused-result cache — still writes, so it freshens
+	// Policy, when non-nil, vets every URL the inline scrape / subpage paths
+	// fetch (and Chrome subresources). nil = no guard.
+	Policy *netguard.Policy
+	Fresh  bool // bypass the fused-result cache — still writes, so it freshens
 	// Depth tunes the latency/quality tradeoff — Tavily search_depth /
 	// Exa type parity: "fast" trims the provider set to the lowest-latency
 	// sources, "advanced" adds the slower opt-in providers and scrapes
@@ -55,6 +59,13 @@ type Request struct {
 	// Collection names a non-default local-index corpus
 	// (~/.webx/index-<name>.db). "" = the default index.
 	Collection string
+	// IndexPath pins the "index" provider to one index file and overrides
+	// Collection. Multi-tenant servers set it to the caller's own index.
+	IndexPath string
+	// ProviderTimeout caps each provider call and Timeout the whole fan-out;
+	// 0 -> WEBX_SEARCH_PROVIDER_TIMEOUT / WEBX_SEARCH_TIMEOUT, then 4s / 10s.
+	ProviderTimeout time.Duration
+	Timeout         time.Duration
 }
 
 // Result is a single fused search hit.
@@ -108,7 +119,7 @@ var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 // registry maps provider names to constructors.
 var registry = map[string]func() Provider{
-	"index":   func() Provider { return &localIndex{path: index.DefaultPathEnv()} },
+	"index":   func() Provider { return &localIndex{path: index.ConfiguredPath()} },
 	"ddg":     func() Provider { return &duckduckgo{} },
 	"hn":      func() Provider { return &hackernews{} },
 	"so":      func() Provider { return &stackoverflow{} },
@@ -134,25 +145,12 @@ func Available() []string {
 	return names
 }
 
-func braveKey() string {
-	if k := os.Getenv("WEBX_BRAVE_API_KEY"); k != "" {
-		return k
+// indexFile is the local-index file the request searches.
+func (r Request) indexFile() string {
+	if r.IndexPath != "" {
+		return r.IndexPath
 	}
-	return os.Getenv("BRAVE_API_KEY")
-}
-
-func mojeekKey() string {
-	if k := os.Getenv("WEBX_MOJEEK_API_KEY"); k != "" {
-		return k
-	}
-	return os.Getenv("MOJEEK_API_KEY")
-}
-
-func kagiToken() string {
-	if k := os.Getenv("WEBX_KAGI_API_TOKEN"); k != "" {
-		return k
-	}
-	return os.Getenv("KAGI_API_TOKEN")
+	return index.PathFor(r.Collection)
 }
 
 // resolve returns the provider set for a request. Defaults are the free,
@@ -164,7 +162,7 @@ func resolve(req Request) []Provider {
 		// Defaults: free, reliable providers. reddit/gh stay opt-in due to
 		// unauthenticated rate limits; searxng/brave join when configured.
 		names = []string{"ddg", "hn", "so", "wiki"}
-		if index.Exists(index.PathFor(req.Collection)) {
+		if index.Exists(req.indexFile()) {
 			names = append([]string{"index"}, names...)
 		}
 		if len(searxngBases()) > 0 {
@@ -179,7 +177,7 @@ func resolve(req Request) []Provider {
 		// Lowest-latency fan-out: the local index plus the single fastest
 		// upstream. For chatty agents that would rather re-query than wait.
 		names = []string{"ddg"}
-		if index.Exists(index.PathFor(req.Collection)) {
+		if index.Exists(req.indexFile()) {
 			names = append([]string{"index"}, names...)
 		}
 	case "advanced":
@@ -218,8 +216,8 @@ func resolve(req Request) []Provider {
 	}
 	var ps []Provider
 	for _, n := range names {
-		if n == "index" && req.Collection != "" {
-			ps = append(ps, &localIndex{path: index.PathFor(req.Collection)})
+		if n == "index" && (req.Collection != "" || req.IndexPath != "") {
+			ps = append(ps, &localIndex{path: req.indexFile()})
 			continue
 		}
 		if make, ok := registry[n]; ok {
@@ -274,86 +272,36 @@ func Search(ctx context.Context, req Request) *Response {
 	if !req.Fresh {
 		cached, cacheHit = cachedResponse(ctx, ck)
 	}
-	if cacheHit && !req.Scrape && req.Subpages <= 0 {
-		resp.Results = cached.Results
+	if cacheHit {
+		// A replayed fusion never re-queries providers, even when --scrape or
+		// --subpages still has to enrich the cached results afterwards.
+		resp.Results = slices.Clone(cached.Results)
 		resp.CacheHit = true
-		return resp
-	}
-
-	providers := resolve(req)
-	if len(providers) == 0 {
-		if resp.Errors == nil {
-			resp.Errors = map[string]string{}
+		if !req.Scrape && req.Subpages <= 0 {
+			return resp
 		}
-		resp.Errors["search"] = "no providers enabled"
-		return resp
-	}
-
-	type outcome struct {
-		name    string
-		results []Result
-		err     error
-		ms      int64
-	}
-	ch := make(chan outcome, len(providers))
-	for _, p := range providers {
-		go func(p Provider) {
-			// A provider panic (transport bug, bad response shape) must not
-			// kill the process — under `serve` this goroutine is a daemon.
-			defer func() {
-				if rc := recover(); rc != nil {
-					ch <- outcome{p.Name(), nil,
-						fmt.Errorf("provider panic: %v", rc), 0}
-				}
-			}()
-			r := req
-			// Over-fetch: req.Num is the caller's result cap, but fusion
-			// needs a deeper candidate pool — dedup, domain filters and
-			// overlapping provider hits shrink the pool before the trim.
-			// 3× with a floor is standard metasearch practice and costs the
-			// same single request per provider.
-			r.Num = req.Num * 3
-			if r.Num < 20 {
-				r.Num = 20
-			}
-			if r.Exact && !strings.HasPrefix(r.Query, `"`) {
-				r.Query = `"` + r.Query + `"` // phrase-match at the provider
-			}
-			if rw, ok := p.(rewriter); ok {
-				r = rw.Rewrite(r)
-			}
-			start := time.Now()
-			res, err := p.Search(ctx, r)
-			ch <- outcome{p.Name(), res, err, time.Since(start).Milliseconds()}
-		}(p)
-	}
-
-	lists := make(map[string][]Result, len(providers))
-	resp.ProviderMs = map[string]int64{}
-	for range providers {
-		o := <-ch
-		resp.ProviderMs[o.name] = o.ms
-		if o.err != nil {
+	} else {
+		providers := resolve(req)
+		if len(providers) == 0 {
 			if resp.Errors == nil {
 				resp.Errors = map[string]string{}
 			}
-			resp.Errors[o.name] = o.err.Error()
-			continue
+			resp.Errors["search"] = "no providers enabled"
+			return resp
 		}
-		if len(o.results) > 0 {
-			lists[o.name] = o.results
+		g := gather(ctx, req, providers)
+		resp.ProviderMs = g.ms
+		for name, msg := range g.errs {
+			if resp.Errors == nil {
+				resp.Errors = map[string]string{}
+			}
+			resp.Errors[name] = msg
 		}
-	}
-
-	if cacheHit {
-		resp.Results = cached.Results
-		resp.CacheHit = true
-	} else {
-		resp.Results = fuse(lists, req)
-		// Only cache when at least one provider produced — storing an empty
+		resp.Results = fuse(g.lists, req)
+		// Only cache when at least one provider produced: storing an empty
 		// set after a full-provider outage replays "no results" for the TTL
 		// and hides real errors behind cache_hit.
-		if len(lists) > 0 {
+		if len(g.lists) > 0 {
 			storeResponse(ctx, ck, &Response{Results: resp.Results})
 		}
 	}
@@ -437,7 +385,7 @@ func bestExcerpt(r *Result, terms []string) string {
 	blocks := splitBlocks(text)
 	if len(blocks) == 0 {
 		if len(text) > 400 {
-			return text[:400] + "…"
+			return index.TruncateEllipsis(text, 400)
 		}
 		return text
 	}
@@ -451,7 +399,7 @@ func bestExcerpt(r *Result, terms []string) string {
 		}
 	}
 	if len(best) > 600 {
-		best = best[:600] + "…"
+		best = index.TruncateEllipsis(best, 600)
 	}
 	return best
 }

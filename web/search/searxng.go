@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
-	"strings"
 	"time"
 )
 
@@ -37,19 +35,6 @@ type searxngResponse struct {
 		ImgSrc        string   `json:"img_src"`       // images category: full image
 		ThumbnailSrc  string   `json:"thumbnail_src"` // images category: thumbnail
 	} `json:"results"`
-}
-
-// searxngBases parses WEBX_SEARXNG_URL as a comma-separated instance list —
-// public instances rate-limit unpredictably, so we rotate on failure.
-func searxngBases() []string {
-	raw := os.Getenv("WEBX_SEARXNG_URL")
-	var out []string
-	for _, b := range strings.Split(raw, ",") {
-		if b = strings.TrimRight(strings.TrimSpace(b), "/"); b != "" {
-			out = append(out, b)
-		}
-	}
-	return out
 }
 
 func (s *searxng) Search(ctx context.Context, req Request) ([]Result, error) {

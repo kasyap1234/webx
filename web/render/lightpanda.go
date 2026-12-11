@@ -7,101 +7,101 @@ package render
 // so it's opt-in (--engine=light / WEBX_RENDER_ENGINE=light) and every
 // document carries a render-engine warning.
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/go-rod/rod"
 )
-
-var lightCmd *exec.Cmd // the `lightpanda serve` we spawned, if any
 
 // engineName reports which backend a request will use — for Result.Engine
 // and honest warnings (explicit CDP attach counts as its own engine).
 func engineName(req Request) string {
 	e := req.Engine
 	if e == "" {
-		e = os.Getenv("WEBX_RENDER_ENGINE")
+		e = current().Engine
 	}
 	if e == "light" || e == "lightpanda" {
 		return "lightpanda"
 	}
-	if req.CDPURL != "" || os.Getenv("WEBX_CDP_URL") != "" {
+	if cdpEndpoint(req) != "" {
 		return "cdp"
 	}
 	return "chrome"
 }
 
-// lightBrowser attaches to a Lightpanda CDP server, pooled like the Chrome
-// browser: explicit WEBX_LIGHTPANDA_URL, then a server already on :9222,
-// then a spawned `lightpanda serve` on a free port.
-func lightBrowser() (*rod.Browser, error) {
-	const key = "lightpanda"
-	if poolBrowser != nil && poolKey == key {
-		if _, err := poolBrowser.Version(); err == nil {
-			return poolBrowser, nil
-		}
-		poolBrowser = nil
-	}
-	u, err := lightCDP()
+// launchLightpanda attaches to a Lightpanda CDP server: explicit
+// WEBX_LIGHTPANDA_URL, then a server already on :9222, then a spawned
+// `lightpanda serve` on a free port. A child we spawned is killed and waited
+// on when the handle closes; attached servers are left running.
+func launchLightpanda(ctx context.Context) (handle, error) {
+	ws, cmd, err := lightCDP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	browser := rod.New().ControlURL(u)
-	if err := browser.Connect(); err != nil {
-		return nil, fmt.Errorf("lightpanda connect %s: %w", u, err)
+	b, cancel, err := connect(ctx, ws)
+	if err != nil {
+		stopChild(cmd)
+		return nil, fmt.Errorf("lightpanda connect %s: %w", ws, err)
 	}
-	poolBrowser, poolKey = browser, key
-	return browser, nil
+	return &browserHandle{browser: b, cancel: cancel, stop: func() {
+		_ = b.Close()
+		stopChild(cmd)
+	}}, nil
 }
 
-func lightCDP() (string, error) {
-	if ep := os.Getenv("WEBX_LIGHTPANDA_URL"); ep != "" {
-		ws, _, err := cdpVersion(ep)
-		return ws, err
+func lightCDP(ctx context.Context) (ws string, cmd *exec.Cmd, err error) {
+	if ep := current().LightpandaURL; ep != "" {
+		ws, _, err = cdpVersion(ctx, ep)
+		return ws, nil, err
 	}
-	if ws, err := probeLightpanda("http://127.0.0.1:9222"); err == nil {
-		return ws, nil
+	if ws, err := probeLightpanda(ctx, "http://127.0.0.1:9222"); err == nil {
+		return ws, nil, nil
 	}
-	bin, err := exec.LookPath("lightpanda")
+	bin, ok := lightpandaBinary()
+	if !ok {
+		return "", nil, fmt.Errorf("engine=light needs lightpanda — `webx install lightpanda`, brew, or set WEBX_LIGHTPANDA_URL to a running server")
+	}
+	port, err := freePort()
 	if err != nil {
-		// `webx install lightpanda` drops it here, off-PATH.
-		if h, herr := os.UserHomeDir(); herr == nil {
-			cand := filepath.Join(h, ".webx", "bin", "lightpanda")
-			if _, serr := os.Stat(cand); serr == nil {
-				bin = cand
-			}
-		}
+		return "", nil, err
 	}
-	if bin == "" {
-		return "", fmt.Errorf("engine=light needs lightpanda — `webx install lightpanda`, brew, or set WEBX_LIGHTPANDA_URL to a running server")
+	cmd = exec.Command(bin, "serve", "--host", "127.0.0.1", "--port", port, "--log-level", "error")
+	if err := cmd.Start(); err != nil {
+		return "", nil, fmt.Errorf("lightpanda serve: %w", err)
 	}
-	port := freePort()
-	lightCmd = exec.Command(bin, "serve", "--host", "127.0.0.1", "--port", port, "--log-level", "error")
-	if err := lightCmd.Start(); err != nil {
-		return "", fmt.Errorf("lightpanda serve: %w", err)
-	}
+	base := "http://127.0.0.1:" + port
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
-		if ws, err := probeLightpanda("http://127.0.0.1:" + port); err == nil {
-			return ws, nil
+		if ws, err := probeLightpanda(ctx, base); err == nil {
+			return ws, cmd, nil
 		}
-		time.Sleep(150 * time.Millisecond)
+		if !sleepCtx(ctx, 150*time.Millisecond) {
+			break
+		}
 	}
-	return "", fmt.Errorf("lightpanda did not open CDP on :%s", port)
+	stopChild(cmd)
+	return "", nil, fmt.Errorf("lightpanda did not open CDP on :%s", port)
+}
+
+// stopChild kills and reaps a process we spawned; nil-safe and idempotent
+// (a second Wait just returns an error we ignore).
+func stopChild(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
 }
 
 // probeLightpanda resolves a base URL's ws endpoint and only accepts it when
 // /json/version identifies the browser as Lightpanda — a Chrome devtools
 // listener on :9222 must not be silently hijacked as the "light" engine.
-func probeLightpanda(base string) (string, error) {
-	ws, browser, err := cdpVersion(base)
+func probeLightpanda(ctx context.Context, base string) (string, error) {
+	ws, browser, err := cdpVersion(ctx, base)
 	if err != nil {
 		return "", err
 	}
@@ -111,14 +111,19 @@ func probeLightpanda(base string) (string, error) {
 	return ws, nil
 }
 
+var cdpProbeClient = &http.Client{Timeout: 3 * time.Second}
+
 // cdpVersion resolves a CDP endpoint to its browser websocket URL. ws://
 // inputs pass through; http(s):// queries /json/version.
-func cdpVersion(base string) (ws, browser string, err error) {
+func cdpVersion(ctx context.Context, base string) (ws, browser string, err error) {
 	if strings.HasPrefix(base, "ws://") || strings.HasPrefix(base, "wss://") {
 		return base, "", nil
 	}
-	c := &http.Client{Timeout: 3 * time.Second}
-	resp, err := c.Get(strings.TrimSuffix(base, "/") + "/json/version")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/json/version", nil)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := cdpProbeClient.Do(req)
 	if err != nil {
 		return "", "", err
 	}
@@ -133,11 +138,24 @@ func cdpVersion(base string) (ws, browser string, err error) {
 	return v.WS, v.Browser, nil
 }
 
-func freePort() string {
+func freePort() (string, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "9223"
+		return "", fmt.Errorf("lightpanda: no free port: %w", err)
 	}
 	defer l.Close()
-	return fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	return fmt.Sprint(l.Addr().(*net.TCPAddr).Port), nil
+}
+
+// sleepCtx waits d or until ctx is done; it reports whether the full wait
+// elapsed. Replaces time.Sleep everywhere so deadlines cut waits short.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

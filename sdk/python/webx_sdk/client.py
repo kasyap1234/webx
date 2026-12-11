@@ -5,22 +5,16 @@ Only stdlib (urllib) — safe to embed in agent sandboxes and lambdas.
 
 from __future__ import annotations
 
-import json
+import os
 import time
-import urllib.error
-import urllib.request
-from typing import Any, Callable, Optional
+import urllib.parse
+from typing import Any, Callable, Dict, Iterator, Optional
 
+from ._http import Transport
+from .errors import WebXError
 
-class WebXError(Exception):
-    """API error — carries HTTP status and webx's stable error `code`."""
-
-    def __init__(self, message: str, status: int = 0, code: str = "",
-                 payment: Optional[dict] = None):
-        super().__init__(message)
-        self.status = status
-        self.code = code          # payment_required | quota_exceeded | …
-        self.payment = payment    # x402/AP2 metadata when code=payment_required
+DEFAULT_URL = "http://localhost:8080"
+_TERMINAL = ("done", "failed", "cancelled")
 
 
 class Job:
@@ -30,24 +24,30 @@ class Job:
         self.client = client
         self.id = job_id
         self.status = "queued"
+        self.data: list = []
+        self.result: Any = None
 
     def poll(self, interval: float = 1.5,
              on_tick: Optional[Callable[[str, int, int], None]] = None,
              timeout: float = 600) -> "Job":
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             st = self.client._get(f"/crawl/{self.id}")
             self.status = st.get("status", "?")
             self.data = st.get("data") or []
             self.result = st.get("result")  # research/extract/agent payloads
             if on_tick:
                 on_tick(self.status, st.get("completed", 0), st.get("total", 0))
-            if self.status in ("done", "failed", "cancelled"):
+            if self.status in _TERMINAL:
                 if self.status == "failed":
                     raise WebXError(f"job failed: {st.get('error','')}")
                 return self
             time.sleep(interval)
-        raise WebXError(f"job {self.id} timed out")
+        raise WebXError(f"job {self.id} timed out", code="timeout")
+
+    def events(self) -> Iterator[dict]:
+        """Live progress events — see WebX.crawl_events."""
+        return self.client.crawl_events(self.id)
 
     def errors(self) -> dict:
         """Pages that failed fetch → {errors: [{url, error, status}]}."""
@@ -60,53 +60,57 @@ class Job:
 class WebX:
     """Client for a webx server.
 
-    base_url — e.g. http://localhost:8080 or https://webx.internal:443
-    api_key  — a webx_… key from POST /keys, or the deployment's WEBX_API_KEY
+    base_url     — default env WEBX_API_URL, then WEBX_URL, then localhost:8080
+    api_key      — a webx_… key from POST /keys, or the deployment's
+                   WEBX_API_KEY (default: env WEBX_API_KEY)
+    timeout      — per-attempt seconds (default 120)
+    max_retries  — extra attempts on 429/5xx/connection errors (default 2),
+                   jittered exponential backoff; Retry-After is honored
     """
 
-    def __init__(self, base_url: str = "http://localhost:8080",
-                 api_key: Optional[str] = None, timeout: float = 120):
-        self.base = base_url.rstrip("/")
-        self.api_key = api_key
+    def __init__(self, base_url: Optional[str] = None,
+                 api_key: Optional[str] = None, timeout: float = 120,
+                 max_retries: int = 2, retry_base: float = 0.5,
+                 retry_max: float = 8.0):
+        base = base_url or os.environ.get("WEBX_API_URL") \
+            or os.environ.get("WEBX_URL") or DEFAULT_URL
+        self.base = base.rstrip("/")
+        self.api_key = api_key or os.environ.get("WEBX_API_KEY") or None
         self.timeout = timeout
+        self._t = Transport(self.base, self.api_key, timeout,
+                            max_retries, retry_base, retry_max)
 
     # ── transport ────────────────────────────────────────────────────────
 
-    def _req(self, method: str, path: str, body: Optional[dict]) -> dict:
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(
-            self.base + path, data=data, method=method,
-            headers={"Content-Type": "application/json"})
-        if self.api_key:
-            req.add_header("Authorization", f"Bearer {self.api_key}")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode(errors="replace")
-            msg, code, payment = raw, "", None
-            try:
-                err = json.loads(raw)
-                msg = err.get("error", raw)
-                code = err.get("code", "")
-                payment = err.get("payment")
-            except ValueError:
-                pass
-            raise WebXError(msg, status=e.code, code=code, payment=payment)
-        except urllib.error.URLError as e:
-            raise WebXError(f"connection failed: {e.reason}") from e
+    def _post(self, path: str, body: dict) -> Any:
+        return self._t.request("POST", path, body)
 
-    def _post(self, path: str, body: dict) -> dict:
-        return self._req("POST", path, body)
+    def _get(self, path: str, headers: Optional[Dict[str, str]] = None) -> Any:
+        return self._t.request("GET", path, None, headers)
 
-    def _get(self, path: str) -> dict:
-        return self._req("GET", path, None)
+    def _patch(self, path: str, body: dict) -> Any:
+        return self._t.request("PATCH", path, body)
 
-    def _patch(self, path: str, body: dict) -> dict:
-        return self._req("PATCH", path, body)
+    def _delete(self, path: str) -> Any:
+        return self._t.request("DELETE", path)
 
-    def _delete(self, path: str) -> dict:
-        return self._req("DELETE", path, None)
+    # ── reader / snapshots / streaming ───────────────────────────────────
+
+    def read(self, url: str, headers: Optional[Dict[str, str]] = None) -> str:
+        """Markdown for any page via the reader endpoint (GET /r/{url}).
+
+        headers: X-Engine, X-Render, X-Token-Budget, X-Target-Selector, …
+        """
+        return str(self._get(f"/r/{url}", headers))
+
+    def pages_md(self, url: str) -> str:
+        """Stored markdown snapshot of an indexed URL (GET /pages/md)."""
+        return str(self._get("/pages/md?url=" + urllib.parse.quote(url, safe="")))
+
+    def crawl_events(self, job_id: str) -> Iterator[dict]:
+        """Live job progress over SSE — yields {id, status, kind, completed,
+        total, has_pages, error} until the job is terminal."""
+        return self._t.sse(f"/crawl/{job_id}/events")
 
     # ── core API ─────────────────────────────────────────────────────────
 
@@ -369,7 +373,7 @@ class WebX:
         """Metering report — members see own key, admins all."""
         q = f"/usage?days={days}"
         if key:
-            q += f"&key={key}"
+            q += "&key=" + urllib.parse.quote(key, safe="")
         return self._get(q)
 
     def audit(self, limit: int = 500) -> dict:
@@ -386,6 +390,10 @@ class WebX:
 
     def schedules(self) -> dict:
         return self._get("/schedules")
+
+    def update_schedule(self, sched_id: str, **fields) -> dict:
+        """Patch a schedule — e.g. enabled=False, cron="0 4 * * *"."""
+        return self._patch(f"/schedules/{sched_id}", fields)
 
     def delete_schedule(self, sched_id: str) -> dict:
         return self._delete(f"/schedules/{sched_id}")

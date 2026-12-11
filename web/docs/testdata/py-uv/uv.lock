@@ -1,0 +1,9 @@
+version = 1
+
+[[package]]
+name = "fastapi"
+version = "0.115.0"
+
+[[package]]
+name = "pydantic-core"
+version = "2.23.4"

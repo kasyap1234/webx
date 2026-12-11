@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/kasyap1234/webx/client"
+	"github.com/kasyap1234/webx/internal/boot"
 	"github.com/kasyap1234/webx/internal/license"
 	"github.com/kasyap1234/webx/internal/mcp"
 	"github.com/kasyap1234/webx/internal/serve"
@@ -31,7 +32,16 @@ var mcpCmd = &cobra.Command{
 	Short: "Run webx as an MCP server (stdio) for coding agents",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return mcp.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
+		// Serve blocks reading stdin, which a signal can't interrupt — race it
+		// against the context so ^C / SIGTERM exits promptly.
+		done := make(chan error, 1)
+		go func() { done <- mcp.Serve(cmd.Context(), boot.MCPOptions(cfg), cmd.InOrStdin(), cmd.OutOrStdout()) }()
+		select {
+		case err := <-done:
+			return err
+		case <-cmd.Context().Done():
+			return cmd.Context().Err()
+		}
 	},
 }
 
@@ -66,7 +76,11 @@ func runEval(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("load cite set: %w", err)
 		}
 		rep := eval.RunCite(set)
-		return evalOut(cmd, eJSON, rep)
+		return evalOut(cmd, eJSON || format == "json", rep)
+	}
+
+	if eBench != "" {
+		return runEvalBench(cmd, logf)
 	}
 
 	if eExtract {
@@ -77,7 +91,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 		if eVs != "" {
 			engines, skipped := eval.EnginesFor(strings.Split(eVs, ","))
 			rep := eval.RunExtractCompare(cmd.Context(), set, engines, skipped, logf)
-			return evalOut(cmd, eJSON, rep)
+			return evalOut(cmd, eJSON || format == "json", rep)
 		}
 		rep := eval.RunExtract(cmd.Context(), set, logf)
 		fmt.Fprint(cmd.OutOrStdout(), rep.Text())
@@ -109,17 +123,17 @@ func runEval(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("load eval set: %w", err)
 	}
-	var providers []string
-	if eProviders != "" {
-		providers = strings.Split(eProviders, ",")
+	if eFit != "" {
+		return runEvalFit(cmd, set, logf)
 	}
+	providers := evalProviders()
 	if eVs != "" {
 		engines, skipped := eval.EnginesFor(strings.Split(eVs, ","))
 		rep := eval.RunCompare(cmd.Context(), set, eNum, providers, engines, skipped, logf)
-		return evalOut(cmd, eJSON, rep)
+		return evalOut(cmd, eJSON || format == "json", rep)
 	}
 	rep := eval.Run(cmd.Context(), set, eNum, providers, eWorkers, logf)
-	return evalOut(cmd, eJSON, rep)
+	return evalOut(cmd, eJSON || format == "json", rep)
 }
 
 // evalOut prints the text report, or JSON when --json is set (agent pipelines
@@ -168,6 +182,9 @@ var doctorCmd = &cobra.Command{
 		// endpoint is why those degrade, so it belongs in the same report.
 		if ok, lat, note := fetch.LLMHealth(cmd.Context()); true {
 			printRow("llm", ok, 0, lat, note)
+		}
+		if ok, note := indexHealth(cmd.Context(), dbPath("")); note != "" {
+			printRow("index", ok, 0, 0, note)
 		}
 		return nil
 	},
@@ -309,7 +326,7 @@ func runLicense(cmd *cobra.Command, args []string) error {
 
 	case "install":
 		// Customer-side: verify the signed file, then park it at the
-		// well-known path LoadEnv reads — serve/webxd pick it up with
+		// well-known path license.Resolve falls back to — serve/webxd pick it up with
 		// no env config. `-` reads stdin (paste from the purchase email).
 		if len(args) < 2 {
 			return fmt.Errorf("usage: webx license install <file|->")
@@ -343,7 +360,7 @@ func runLicense(cmd *cobra.Command, args []string) error {
 		return nil
 
 	case "status":
-		l, err := license.LoadEnv()
+		l, err := license.Resolve(cfg.Security.License)
 		if err != nil {
 			return err
 		}
@@ -446,6 +463,9 @@ func remoteCrawl(cmd *cobra.Command, c *client.Client, args []string) error {
 	if err != nil {
 		return err
 	}
+	if format == "json" {
+		return printJSON(cmd, pages)
+	}
 	for _, p := range pages {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\n      %s\n", p.URL, p.Title)
 	}
@@ -537,7 +557,6 @@ var batchCmd = &cobra.Command{
 
 var (
 	bConcurrency int
-	bFormat      string
 )
 
 func runBatch(cmd *cobra.Command, args []string) error {
@@ -566,6 +585,9 @@ func runBatch(cmd *cobra.Command, args []string) error {
 		fmt.Fprint(cmd.ErrOrStderr(), "\r                          \r")
 		if err != nil {
 			return err
+		}
+		if format == "json" {
+			return printJSON(cmd, pages)
 		}
 		for _, p := range pages {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", p.URL)
@@ -601,12 +623,12 @@ func runBatch(cmd *cobra.Command, args []string) error {
 	for _, r := range results {
 		if r.err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "webx: %s: %v\n", urls[r.idx], r.err)
-			if bFormat == "json" {
+			if format == "json" {
 				enc.Encode(map[string]any{"url": urls[r.idx], "error": r.err.Error()})
 			}
 			continue
 		}
-		if bFormat == "json" {
+		if format == "json" {
 			enc.Encode(r.doc)
 		} else {
 			fmt.Fprintf(cmd.OutOrStdout(), "── %s ──\n%s\n\n", r.doc.FinalURL, r.doc.Markdown)
@@ -620,14 +642,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Closed only after Run returns: workers and the usage ledger write to
+	// the store until they have drained.
 	defer st.Close()
-	srv := serve.New(st)
-	srv.RunWorkers(cmd.Context(), serveWorkers)
-	go srv.RunScheduler(cmd.Context())
 	fmt.Fprintf(cmd.ErrOrStderr(), "webx listening on %s\n", serveAddr)
-	httpSrv := &http.Server{
-		Addr: serveAddr, Handler: srv.Handler(),
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-	return httpSrv.ListenAndServe()
+	// cmd.Context() is cancelled on SIGINT/SIGTERM; Run then drains requests,
+	// requeues in-flight jobs and flushes webhooks and the ledger.
+	return serve.New(st, boot.ServeOptions(cfg)).Run(cmd.Context(), serveAddr, serveWorkers)
 }

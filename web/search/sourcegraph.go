@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/kasyap1234/webx/web/index"
 )
 
 // sourcegraph searches Sourcegraph's public index (~2M open-source repos)
@@ -95,7 +97,7 @@ func (s *sourcegraph) Search(ctx context.Context, req Request) ([]Result, error)
 				snippet = strings.TrimSpace(m.ChunkMatches[0].Content)
 			}
 			if len(snippet) > 300 {
-				snippet = snippet[:300] + "…"
+				snippet = index.TruncateEllipsis(snippet, 300)
 			}
 			results = append(results, Result{
 				Title:   fmt.Sprintf("%s — %s", repo, m.Path),

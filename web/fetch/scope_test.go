@@ -11,6 +11,29 @@ const scopePage = `<html><body>
 <footer>FOOTJUNK</footer>
 </body></html>`
 
+// applySelectors scopes an HTML body and serializes the result.
+func applySelectors(body []byte, include, exclude []string) ([]byte, error) {
+	p, err := parsePage(body)
+	if err != nil {
+		return nil, err
+	}
+	scoped, err := p.scope(include, exclude)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(scoped.htmlString()), nil
+}
+
+func TestScopeIncludeThenExclude(t *testing.T) {
+	out, err := applySelectors([]byte(scopePage), []string{"body"}, []string{"nav", "footer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(out); strings.Contains(s, "NAVJUNK") || !strings.Contains(s, "Real Content") {
+		t.Fatalf("exclude must apply on top of include: %s", s)
+	}
+}
+
 func TestScopeInclude(t *testing.T) {
 	out, err := applySelectors([]byte(scopePage), []string{"article"}, nil)
 	if err != nil {

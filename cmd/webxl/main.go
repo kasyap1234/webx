@@ -2,8 +2,8 @@
 // Ed25519 signing key and turns provider webhooks into delivered licenses.
 //
 //	Polar.sh checkout → POST /webhooks/polar  (order.paid → license → email)
-//	Stripe checkout   → POST /webhooks/stripe (checkout.session.completed /
-//	                    invoice.payment_succeeded → license → email)
+//	Stripe checkout   → POST /webhooks/stripe (checkout.session.completed when paid /
+//	                    async_payment_succeeded / invoice.payment_succeeded → license → email)
 //
 // Env:
 //
@@ -16,33 +16,45 @@
 //	RESEND_API_KEY        email delivery; without it licenses spool to MAILBOX_DIR
 //	LICENSE_FROM          sender, e.g. "webx licenses <licenses@yourdomain>"
 //	MAILBOX_DIR           spool dir (default ~/.webx/mailbox)
+//
+// Any of these may also be set in ~/.webx/config.toml (or $WEBX_CONFIG); the
+// environment wins.
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
+	"github.com/kasyap1234/webx/internal/config"
 	"github.com/kasyap1234/webx/internal/fulfill"
 )
 
 func main() {
+	get, _, path, ferr := config.OSLayered()
+	if ferr != nil {
+		log.Printf("config %s: %v", path, ferr)
+	}
+	c, err := config.Load(get)
+	if err != nil {
+		log.Fatalf("invalid configuration:\n%v", err)
+	}
+	f := c.Fulfill
 	cfg := &fulfill.Config{
-		SigningKeyPath: os.Getenv("WEBX_MAINTAINER_KEY"),
-		PolarSecret:    os.Getenv("POLAR_WEBHOOK_SECRET"),
-		StripeSecret:   os.Getenv("STRIPE_WEBHOOK_SECRET"),
-		StripeAPIKey:   os.Getenv("STRIPE_SECRET_KEY"),
-		ResendKey:      os.Getenv("RESEND_API_KEY"),
-		From:           os.Getenv("LICENSE_FROM"),
-		MailboxDir:     os.Getenv("MAILBOX_DIR"),
+		SigningKeyPath: f.MaintainerKey,
+		PolarSecret:    f.PolarSecret,
+		StripeSecret:   f.StripeSecret,
+		StripeAPIKey:   f.StripeAPIKey,
+		ResendKey:      f.ResendKey,
+		From:           f.From,
+		MailboxDir:     f.MailboxDir,
 	}
 	// provider→tier maps share one product-id keyed table
-	cfg.Products = fulfill.ParseProductMap(os.Getenv("POLAR_TIERS"))
-	for k, v := range fulfill.ParseProductMap(os.Getenv("STRIPE_TIERS")) {
+	cfg.Products = fulfill.ParseProductMap(f.PolarTiers)
+	for k, v := range fulfill.ParseProductMap(f.StripeTiers) {
 		cfg.Products[k] = v
 	}
 
@@ -89,28 +101,16 @@ func main() {
 			http.Error(w, "signature: "+err.Error(), http.StatusForbidden)
 			return
 		}
-		// invoice.payment_succeeded carries price ids inline
-		if o, err := fulfill.StripeInvoice(body); err == nil && o != nil {
-			fulfillOrder(w, cfg, o)
-			return
-		}
-		o, sessionID, err := fulfill.StripeSession(body)
+		o, err := cfg.StripeOrder(body)
 		if err != nil {
-			http.Error(w, "payload: "+err.Error(), 400)
+			log.Printf("stripe order: %v", err)
+			http.Error(w, "upstream", http.StatusBadGateway) // transient → Stripe retries
 			return
-		}
-		if o != nil && o.ProductID == "" && o.Tier == "" {
-			if pid, err := cfg.StripeSessionPrice(sessionID); err == nil {
-				o.ProductID = pid
-			}
 		}
 		fulfillOrder(w, cfg, o)
 	})
 
-	addr := ":8090"
-	if a := os.Getenv("ADDR"); a != "" {
-		addr = a
-	}
+	addr := f.Addr
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
@@ -126,12 +126,19 @@ func fulfillOrder(w http.ResponseWriter, cfg *fulfill.Config, o *fulfill.Order) 
 		return
 	}
 	id, err := cfg.Fulfill(o)
-	if err != nil {
-		log.Printf("fulfill %s: %v", o.Email, err)
-		http.Error(w, "fulfill", 500) // provider retries with backoff
+	switch {
+	case errors.Is(err, fulfill.ErrUnmappedProduct):
+		// Config gap, not a transient fault: retries can't help and we must
+		// not guess a tier. Ack, no license; the maintainer fixes *_TIERS.
+		log.Printf("REJECTED %s (%s): %v", o.EventID, o.Email, err)
+		w.WriteHeader(http.StatusOK)
+		return
+	case err != nil:
+		log.Printf("fulfill %s: %v", o.EventID, err)
+		http.Error(w, "fulfill", http.StatusInternalServerError) // provider retries with backoff
 		return
 	}
-	log.Printf("license %s → %s (%s)", id, o.Email, strings.TrimPrefix(o.EventID, "polar:"))
+	log.Printf("license %s → %s (%s)", id, o.Email, o.EventID)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"license": id})
+	_ = json.NewEncoder(w).Encode(map[string]string{"license": id})
 }

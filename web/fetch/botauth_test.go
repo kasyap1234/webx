@@ -1,6 +1,7 @@
 package fetch
 
 import (
+	"github.com/kasyap1234/webx/internal/testconf"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,8 +26,9 @@ func TestBotKeyRoundTripAndSign(t *testing.T) {
 	if k2, err := BotKeyKid(keyPath); err != nil || k2 != kid {
 		t.Fatalf("kid roundtrip: %q %v", k2, err)
 	}
-	t.Setenv("WEBX_BOT_KEY", keyPath)
-	t.Setenv("WEBX_BOT_DIRECTORY", "https://demo.example/.well-known/dir")
+	testconf.Update(t, Configure, func(s *Settings) {
+		s.BotKey, s.BotDirectory = keyPath, "https://demo.example/.well-known/dir"
+	})
 	req, _ := http.NewRequest("GET", "https://example.com/page", nil)
 	signBotRequest(req)
 	if !strings.HasPrefix(req.Header.Get("Signature"), "sig1=:") {
@@ -41,8 +43,6 @@ func TestBotKeyRoundTripAndSign(t *testing.T) {
 }
 
 func TestSignNoConfig(t *testing.T) {
-	t.Setenv("WEBX_BOT_KEY", "")
-	t.Setenv("WEBX_BOT_DIRECTORY", "")
 	req, _ := http.NewRequest("GET", "https://example.com/", nil)
 	signBotRequest(req)
 	if req.Header.Get("Signature") != "" {

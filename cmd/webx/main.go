@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,7 +15,9 @@ var rootCmd = &cobra.Command{
 	Short: "The web toolkit for AI coding agents",
 	Long: `webx scrapes, searches, maps and crawls the web —
 clean markdown and JSON for coding agents and humans.`,
-	Version: "0.1.0",
+	// Version is stamped from the -X main.version value in stampVersion.
+	SilenceErrors:     true, // run() prints errors itself: text or JSON envelope
+	PersistentPreRunE: preRun,
 }
 
 // apiClient is non-nil when --api points the CLI at a remote webx/webxd.
@@ -24,10 +25,11 @@ func apiClient() *client.Client {
 	if apiURL == "" {
 		return nil
 	}
-	return client.New(apiURL)
+	c := client.New(apiURL)
+	c.APIKey = cfg.Server.APIKey
+	return c
 }
 func init() {
-	scrapeCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 	scrapeCmd.Flags().IntVar(&maxChars, "max-chars", 0, "truncate markdown to N chars (0 = no limit)")
 	scrapeCmd.Flags().BoolVar(&raw, "raw", false, "skip readability extraction, convert the full page")
 	scrapeCmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "request timeout")
@@ -76,7 +78,6 @@ func init() {
 	scrapeCmd.Flags().BoolVar(&transcript, "transcript", false, "YouTube-only fast path — InnerTube captions → transcript (use --locale for caption language)")
 	scrapeCmd.Flags().BoolVar(&redactPII, "redact-pii", false, "mask emails/phones/SSN-ish strings in the output")
 
-	searchCmd.Flags().StringVarP(&sFormat, "format", "f", "md", "output format: md|json")
 	searchCmd.Flags().IntVarP(&sNum, "num", "n", 10, "max results")
 	searchCmd.Flags().StringVar(&sProviders, "providers", "", "comma-separated providers (index,ddg,hn,so,wiki,gh,reddit,searxng,brave,mojeek,kagi,grep,sg,npm,crates); default: free ones")
 	searchCmd.Flags().StringVar(&sSite, "site", "", "restrict results to this domain")
@@ -98,7 +99,6 @@ func init() {
 	searchCmd.Flags().BoolVar(&autoRender, "auto-render", false, "escalate to Chrome only on detected JS-shells")
 
 	mapCmd.Flags().IntVar(&mLimit, "limit", 1000, "max URLs")
-	mapCmd.Flags().StringVarP(&mFormat, "format", "f", "md", "output format: md|json")
 	mapCmd.Flags().StringVar(&mSearch, "search", "", "keep only URLs containing this string")
 	mapCmd.Flags().BoolVar(&mSubdomains, "subdomains", false, "include subdomains of the target host")
 	mapCmd.Flags().BoolVar(&mNoSitemap, "ignore-sitemap", false, "skip the sitemap — harvest same-host links from live pages")
@@ -106,7 +106,6 @@ func init() {
 	askCmd.Flags().IntVarP(&aNum, "num", "n", 5, "sources to cite")
 	askCmd.Flags().IntVar(&aTokens, "max-tokens", 3000, "token budget for output")
 	askCmd.Flags().BoolVar(&aLLM, "llm", false, "append an LLM-synthesized answer citing the sources (WEBX_LLM_*)")
-	askCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 
 	evalCmd.Flags().IntVarP(&eNum, "num", "n", 10, "results per query")
 	evalCmd.Flags().StringVar(&eProviders, "providers", "", "comma-separated providers (default: free set)")
@@ -117,6 +116,10 @@ func init() {
 	evalCmd.Flags().BoolVar(&eJSON, "json", false, "machine-readable report output")
 	evalCmd.Flags().BoolVar(&eGen, "gen", false, "generate a ~1000-query corpus from ORCAS clicks + Stack Exchange + GitHub")
 	evalCmd.Flags().StringVar(&eGenOut, "gen-out", "", "also save the generated corpus YAML here")
+	evalCmd.Flags().StringVar(&eFit, "fit", "", "fit fusion weights on the train split, write them to this JSON file, report held-out MRR before/after")
+	evalCmd.Flags().StringVar(&eBench, "bench", "", "score a public benchmark file (.csv or .jsonl: question, answer, optional gold urls)")
+	evalCmd.Flags().IntVar(&eK, "k", 10, "with --bench: passages considered per question")
+	evalCmd.Flags().BoolVar(&eBenchPages, "bench-scrape", false, "with --bench: retrieve full page content, not just provider snippets")
 	evalCmd.Flags().IntVar(&eWorkers, "workers", 4, "concurrent queries during the eval run")
 
 	indexCmd.Flags().IntVar(&iLimit, "limit", 500, "max pages to index")
@@ -131,6 +134,8 @@ func init() {
 	indexCmd.Flags().BoolVar(&iGC, "gc", false, "garbage-collect the index instead of crawling")
 	indexCmd.Flags().DurationVar(&iOlder, "older-than", 0, "with --gc: drop pages older than this (default 90d)")
 	indexCmd.Flags().BoolVar(&iVacuum, "vacuum", false, "with --gc: VACUUM the db after deletion")
+	indexCmd.Flags().BoolVar(&iStatus, "status", false, "show schema version, page count and embedding backlog instead of crawling")
+	indexCmd.Flags().BoolVar(&iFlush, "flush", false, "drain the embedding queue and rebuild the ANN graph, then show status")
 	jobsCmd.Flags().BoolVar(&jobsGC, "gc", false, "delete finished jobs older than --older-than (local jobs.db only)")
 	jobsCmd.Flags().DurationVar(&jobsOlderThan, "older-than", 7*24*time.Hour, "with --gc: retention horizon (default 7d)")
 	for _, c := range []*cobra.Command{indexCmd, searchCmd, queryCmd, similarCmd, llmsCmd, watchCmd, diffCmd} {
@@ -154,7 +159,6 @@ func init() {
 	crawlCmd.Flags().IntVar(&cDepth, "depth", 3, "max link depth")
 	crawlCmd.Flags().IntVar(&cTarget, "target", 8, "stop after this many relevant pages")
 	crawlCmd.Flags().Float64Var(&cThreshold, "threshold", 0.35, "relevance needed to count a page")
-	crawlCmd.Flags().StringVarP(&cFormat, "format", "f", "md", "output format: md|json")
 	crawlCmd.Flags().BoolVar(&cRobots, "respect-robots", false, "honor robots.txt Disallow rules")
 	crawlCmd.Flags().StringSliceVar(&cIncPaths, "include-paths", nil, "regex — only crawl matching URL paths")
 	crawlCmd.Flags().StringSliceVar(&cExcPaths, "exclude-paths", nil, "regex — never crawl matching URL paths")
@@ -163,13 +167,10 @@ func init() {
 	researchCmd.Flags().IntVar(&rSources, "sources", 6, "max pages to read")
 	researchCmd.Flags().StringVar(&rSchema, "schema", "", "JSON Schema — return the report as matching JSON (Tavily output_schema)")
 	verifyCmd.Flags().IntVar(&vSources, "sources", 4, "max pages to read")
-	verifyCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 
 	similarCmd.Flags().IntVar(&simLimit, "limit", 10, "max similar pages")
 	similarCmd.Flags().BoolVar(&simWeb, "web", false, "search the live web for similar pages (Exa findSimilar) instead of the local index")
-	similarCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 	llmsCmd.Flags().IntVar(&llmsLimit, "limit", 300, "max pages to include")
-	llmsCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 
 	extractCmd.Flags().StringVar(&xSchema, "schema", "", "JSON schema for the data to extract")
 	extractCmd.Flags().StringVar(&xPrompt, "prompt", "", "extraction instructions")
@@ -181,7 +182,6 @@ func init() {
 
 	diffCmd.Flags().StringVar(&dDB, "db", "", "index db path (default ~/.webx/index.db)")
 	diffCmd.Flags().BoolVar(&dIndexNew, "update-index", false, "write the fresh version back to the index")
-	diffCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 	diffCmd.Flags().BoolVar(&browser, "browser", false, "Chrome TLS fingerprint")
 	diffCmd.Flags().StringVar(&session, "session", "", "persistent cookie jar name")
 
@@ -198,12 +198,12 @@ func init() {
 	serveCmd.Flags().IntVar(&serveWorkers, "workers", 2, "async job workers")
 
 	batchCmd.Flags().IntVar(&bConcurrency, "concurrency", 4, "parallel fetches for local batch")
-	batchCmd.Flags().StringVarP(&bFormat, "format", "f", "md", "output format: md|json (json = ndjson)")
 
-	rootCmd.PersistentFlags().StringVar(&apiURL, "api", "", "remote webx/webxd base URL — scrape/search/crawl run server-side")
+	rootCmd.PersistentFlags().StringVar(&apiURL, "api", "", "remote webx/webxd base URL (or WEBX_API_URL) — "+apiCommandsHelp()+" run server-side; other commands reject it")
+	rootCmd.PersistentFlags().StringVarP(&format, "format", "f", "text", "output format: text|json (json also makes errors machine-readable on stderr)")
+	rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageErr(err) })
 
 	queryCmd.Flags().BoolVar(&sSemantic, "semantic", false, "fuse FTS5 with embedding cosine — needs WEBX_EMBED_MODEL (+WEBX_EMBED_BASE/KEY)")
-	queryCmd.Flags().StringVarP(&sFormat, "format", "f", "md", "output format: md|json")
 	botkeyCmd.Flags().StringVar(&botkeyOut, "out", fetch.BotKeyPath(), "key file path")
 	botkeyCmd.Flags().StringVar(&botkeyDir, "directory", "", "https URL where you'll serve the JWKS (saved into the key file)")
 	licenseCmd.Flags().StringVar(&licTier, "tier", "pro", "license tier: pro|enterprise")
@@ -218,40 +218,21 @@ func init() {
 	waybackCmd.Flags().StringVar(&wbFrom, "from", "", "only list captures after yyyy[mmdd[hhmmss]]")
 	waybackCmd.Flags().StringVar(&wbTo, "to", "", "only list captures before yyyy[mmdd[hhmmss]]")
 	waybackCmd.Flags().IntVar(&wbLimit, "limit", 200, "max captures to list")
-	waybackCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 
 	cdxCmd.Flags().StringVar(&cdxCrawl, "crawl", "latest", "crawl collection (latest | CC-MAIN-YYYY-NN)")
 	cdxCmd.Flags().IntVar(&cdxLimit, "limit", 500, "max URLs")
-	cdxCmd.Flags().StringVarP(&format, "format", "f", "md", "output format: md|json")
 
 	archiveCmd.Flags().StringVarP(&archOut, "out", "o", "webx.warc", "WARC output path")
 
-	rootCmd.AddCommand(scrapeCmd, searchCmd, indexCmd, queryCmd, mapCmd, askCmd,
+	rootCmd.AddCommand(versionCmd, initCmd, scrapeCmd, searchCmd, indexCmd, queryCmd, mapCmd, askCmd,
 		mcpCmd, evalCmd, doctorCmd, seedCmd, crawlCmd, extractCmd, diffCmd, serveCmd,
 		jobsCmd, cancelCmd, batchCmd, researchCmd, similarCmd, watchCmd, verifyCmd, skillCmd, llmsCmd,
-		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd)
+		botkeyCmd, installCmd, waybackCmd, cdxCmd, archiveCmd, licenseCmd, configCmd, newDocsCmd())
 	// Errors print `Error: <msg>` only — a 38-flag usage dump after every
 	// failed fetch is noise for the agents this tool is built for.
 	for _, c := range rootCmd.Commands() {
 		c.SilenceUsage = true
+		c.Args = usageArgs(c.Args) // arg-count mistakes exit 2, not 1
 	}
 	rootCmd.SilenceUsage = true
-}
-
-func main() {
-	if err := rootCmd.Execute(); err != nil {
-		// --format json promised machine output — keep the contract on
-		// failures: code + payment metadata stay machine-readable.
-		if format == "json" {
-			out := map[string]any{"error": err.Error()}
-			if c := fetch.ErrorCode(err); c != "" {
-				out["code"] = c
-			}
-			if p := fetch.PaymentOf(err); p != nil {
-				out["payment"] = p
-			}
-			json.NewEncoder(os.Stdout).Encode(out)
-		}
-		os.Exit(1)
-	}
 }

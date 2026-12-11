@@ -11,79 +11,116 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/http"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/kasyap1234/webx/internal/boot"
+	"github.com/kasyap1234/webx/internal/config"
 	"github.com/kasyap1234/webx/internal/serve"
 	"github.com/kasyap1234/webx/internal/store"
 )
 
 func main() {
-	addr := flag.String("addr", envOr("WEBXD_ADDR", ":8080"), "listen address")
-	backend := flag.String("store", envOr("WEBXD_STORE", "pg"), "job store: pg|sqlite")
-	dsn := flag.String("dsn", envOr("WEBXD_DSN", ""), "postgres://… or sqlite file path")
-	workers := flag.Int("workers", envInt("WEBXD_WORKERS", 4), "job workers")
-	flag.Parse()
-
-	var st store.Store
-	var err error
-	switch *backend {
-	case "pg", "postgres":
-		if *dsn == "" {
-			fmt.Fprintln(os.Stderr, "webxd: --dsn postgres://… required for --store pg")
-			os.Exit(1)
-		}
-		st, err = store.OpenPostgres(*dsn)
-	case "sqlite":
-		st, err = store.OpenSQLite(*dsn)
-	default:
-		fmt.Fprintln(os.Stderr, "webxd: unknown --store "+*backend)
-		os.Exit(1)
+	get, fileKeys, path, ferr := config.OSLayered()
+	if ferr != nil {
+		fmt.Fprintf(os.Stderr, "webxd: config %s: %v\n", path, ferr)
+	}
+	d, err := parseConfig(os.Args[1:], get, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "webxd: store:", err)
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, "webxd:", err)
+		os.Exit(2)
 	}
-	defer st.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	srv := serve.New(st)
-	srv.RunWorkers(ctx, *workers)
-	go srv.RunScheduler(ctx)
-
-	httpSrv := &http.Server{Addr: *addr, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		httpSrv.Shutdown(shCtx)
-	}()
-
-	fmt.Fprintf(os.Stderr, "webxd listening on %s (store=%s workers=%d)\n", *addr, *backend, *workers)
-	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	for _, w := range boot.Warnings(append(config.EnvNames(), fileKeys...)) {
+		fmt.Fprintln(os.Stderr, "webxd:", w)
+	}
+	if err := run(d); err != nil {
 		fmt.Fprintln(os.Stderr, "webxd:", err)
 		os.Exit(1)
 	}
 }
 
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
+// daemon is webxd's validated startup configuration: the process-level
+// settings (flags over WEBXD_* over defaults) plus the full webx Config that
+// is installed into the library packages.
+type daemon struct {
+	Addr    string
+	Backend string // "pg" | "sqlite"
+	DSN     string
+	Workers int
+	Cfg     config.Config
 }
 
-func envInt(k string, def int) int {
-	var n int
-	if v := os.Getenv(k); v != "" {
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
-			return n
-		}
+// parseConfig loads and validates the whole environment (every bad value is
+// reported at once), then layers flags over it and rejects an unusable
+// combination before anything is opened or bound.
+func parseConfig(args []string, getenv func(string) string, out io.Writer) (daemon, error) {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return daemon{}, fmt.Errorf("invalid configuration:\n%w", err)
 	}
-	return def
+	d := daemon{Cfg: cfg}
+	fs := flag.NewFlagSet("webxd", flag.ContinueOnError)
+	fs.SetOutput(out)
+	fs.StringVar(&d.Addr, "addr", cfg.Jobs.Addr, "listen address")
+	fs.StringVar(&d.Backend, "store", cfg.Jobs.Store, "job store: pg|sqlite")
+	fs.StringVar(&d.DSN, "dsn", cfg.Jobs.DSN, "postgres://... or sqlite file path")
+	fs.IntVar(&d.Workers, "workers", cfg.Jobs.Workers, "job workers")
+	if err := fs.Parse(args); err != nil {
+		return daemon{}, err
+	}
+	if fs.NArg() > 0 {
+		return daemon{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return d, d.validate()
+}
+
+func (c *daemon) validate() error {
+	switch c.Backend {
+	case "pg", "postgres":
+		c.Backend = "pg"
+		if c.DSN == "" {
+			return errors.New("--dsn postgres://… required for --store pg")
+		}
+	case "sqlite":
+	default:
+		return fmt.Errorf("unknown --store %q (want pg or sqlite)", c.Backend)
+	}
+	if c.Workers < 1 {
+		return fmt.Errorf("--workers must be at least 1, got %d", c.Workers)
+	}
+	if c.Addr == "" {
+		return errors.New("--addr must not be empty")
+	}
+	return nil
+}
+
+func run(cfg daemon) error {
+	if err := boot.Apply(cfg.Cfg); err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	// Closed only after Run returns: workers and the usage ledger write to
+	// the store until they have drained.
+	defer st.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Fprintf(os.Stderr, "webxd listening on %s (store=%s workers=%d)\n", cfg.Addr, cfg.Backend, cfg.Workers)
+	return serve.New(st, boot.ServeOptions(cfg.Cfg)).Run(ctx, cfg.Addr, cfg.Workers)
+}
+
+func openStore(cfg daemon) (store.Store, error) {
+	if cfg.Backend == "sqlite" {
+		return store.OpenSQLite(cfg.DSN)
+	}
+	return store.OpenPostgres(cfg.DSN)
 }

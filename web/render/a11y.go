@@ -116,9 +116,7 @@ func captureA11y(page *rod.Page, sess *pageSession) (string, error) {
 	}
 	walk(root, 0)
 	if sess != nil {
-		poolMu.Lock()
-		sess.refs = refs
-		poolMu.Unlock()
+		sess.refs = refs // the tab is held exclusively for this render
 	}
 	return b.String(), nil
 }
@@ -133,9 +131,7 @@ func resolveElement(p *rod.Page, sess *pageSession, arg string) (*rod.Element, e
 	if sess == nil {
 		return nil, fmt.Errorf("ref %s needs --page-session — refs only live on named sessions", arg)
 	}
-	poolMu.Lock()
 	id, ok := sess.refs[strings.TrimPrefix(arg, "@")]
-	poolMu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("no element ref %s — run an a11y snapshot on this session first", arg)
 	}

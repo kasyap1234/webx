@@ -1,21 +1,19 @@
 package serve
 
-// middleware.go — cross-cutting HTTP concerns kept out of the handler:
-// request IDs, panic recovery, body size caps, CORS, gzip, and request
-// metrics. All of it wraps the mux in Server.Handler so every route —
+// middleware.go — cross-cutting HTTP concerns kept out of the handlers:
+// request IDs, panic recovery, body size caps, CORS, gzip and status
+// capture. All of it wraps the mux in Server.Handler so every route —
 // including Firecrawl compat — gets the same treatment.
 
 import (
 	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 )
 
 // maxRequestBody caps JSON bodies. The largest legit payload is a batch
@@ -53,7 +51,7 @@ func newRequestID(r *http.Request) string {
 
 // ── CORS ────────────────────────────────────────────────────────────────
 
-// corsConfig parses WEBX_CORS_ORIGINS — comma-separated origins or "*".
+// corsConfig holds the allowed origins — explicit origins or "*".
 // Empty (default) = CORS off: an API for agents/CLIs shouldn't answer
 // browser cross-origin calls unless the operator opts in.
 type corsConfig struct {
@@ -61,17 +59,16 @@ type corsConfig struct {
 	origins map[string]bool
 }
 
-func corsFromEnv() *corsConfig {
-	v := os.Getenv("WEBX_CORS_ORIGINS")
-	if v == "" {
+// newCORS returns nil (CORS off) for an empty list.
+func newCORS(origins []string) *corsConfig {
+	if len(origins) == 0 {
 		return nil
 	}
 	c := &corsConfig{origins: map[string]bool{}}
-	for _, o := range strings.Split(v, ",") {
-		o = strings.TrimSpace(o)
+	for _, o := range origins {
 		if o == "*" {
 			c.any = true
-		} else if o != "" {
+		} else {
 			c.origins[o] = true
 		}
 	}
@@ -107,110 +104,100 @@ func (c *corsConfig) handle(w http.ResponseWriter, r *http.Request) bool {
 
 // ── gzip ────────────────────────────────────────────────────────────────
 
-// gzipResponseWriter compresses responses when the client accepts gzip.
-// SSE routes (/crawl/{id}/events) bypass it — buffering would delay events.
+var gzipPool = sync.Pool{New: func() any {
+	w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	return w
+}}
+
+// gzipResponseWriter compresses responses when the client accepts gzip. The
+// decision is made at WriteHeader time from the response itself: bodiless
+// statuses, already-encoded payloads and text/event-stream pass through
+// untouched (buffering would delay events). Flush forwards through the
+// compressor so streaming handlers keep working.
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz    *gzip.Writer
-	wrote bool
+	gz      *gzip.Writer
+	started bool
+}
+
+func wantGzip(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
 }
 
 func (g *gzipResponseWriter) WriteHeader(code int) {
-	if !g.wrote {
-		g.wrote = true
-		g.Header().Set("Content-Encoding", "gzip")
-		g.Header().Del("Content-Length")
+	if g.started {
+		return
+	}
+	g.started = true
+	h := g.Header()
+	compress := code != http.StatusNoContent && code != http.StatusNotModified &&
+		h.Get("Content-Encoding") == "" &&
+		!strings.HasPrefix(h.Get("Content-Type"), "text/event-stream")
+	if compress {
+		g.gz = gzipPool.Get().(*gzip.Writer)
+		g.gz.Reset(g.ResponseWriter)
+		h.Set("Content-Encoding", "gzip")
+		h.Add("Vary", "Accept-Encoding")
+		h.Del("Content-Length")
 	}
 	g.ResponseWriter.WriteHeader(code)
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
-	if !g.wrote {
+	if !g.started {
 		g.WriteHeader(http.StatusOK)
+	}
+	if g.gz == nil {
+		return g.ResponseWriter.Write(b)
 	}
 	return g.gz.Write(b)
 }
 
-func wantGzip(r *http.Request) bool {
-	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") &&
-		!strings.HasSuffix(r.URL.Path, "/events")
-}
-
-// ── metrics ─────────────────────────────────────────────────────────────
-
-// metrics keeps tiny in-process counters — a Prometheus exposition without
-// the client dependency. Values are process-local (documented as such).
-type metrics struct {
-	started  time.Time
-	requests atomic.Int64
-	errs     atomic.Int64 // 5xx responses
-	sumMs    atomic.Int64
-	units    atomic.Int64 // metered credit-units
-	fetches  atomic.Int64
-	byPath   sync.Map // path -> *pathStats
-}
-
-type pathStats struct {
-	count atomic.Int64
-	sumMs atomic.Int64
-	errs  atomic.Int64
-}
-
-var serverMetrics = &metrics{started: time.Now()}
-
-func (m *metrics) observe(path string, ms int64, status int) {
-	m.requests.Add(1)
-	m.sumMs.Add(ms)
-	if status >= 500 {
-		m.errs.Add(1)
+func (g *gzipResponseWriter) Flush() {
+	if !g.started {
+		g.WriteHeader(http.StatusOK)
 	}
-	v, _ := m.byPath.LoadOrStore(path, &pathStats{})
-	ps := v.(*pathStats)
-	ps.count.Add(1)
-	ps.sumMs.Add(ms)
-	if status >= 500 {
-		ps.errs.Add(1)
+	if g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
 	}
 }
 
-// render emits Prometheus text exposition format.
-func (m *metrics) render(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	var b strings.Builder
-	b.WriteString("# HELP webx_requests_total HTTP requests by route\n")
-	b.WriteString("# TYPE webx_requests_total counter\n")
-	m.byPath.Range(func(k, v any) bool {
-		ps := v.(*pathStats)
-		path := strings.ReplaceAll(k.(string), `"`, `\"`)
-		b.WriteString("webx_requests_total{route=\"" + path + "\"} " + itoa64(ps.count.Load()) + "\n")
-		b.WriteString("webx_request_errors_total{route=\"" + path + "\"} " + itoa64(ps.errs.Load()) + "\n")
-		b.WriteString("webx_request_ms_sum{route=\"" + path + "\"} " + itoa64(ps.sumMs.Load()) + "\n")
-		return true
-	})
-	b.WriteString("# HELP webx_meter_units_total Metered credit units\n")
-	b.WriteString("# TYPE webx_meter_units_total counter\n")
-	b.WriteString("webx_meter_units_total " + itoa64(m.units.Load()) + "\n")
-	b.WriteString("# HELP webx_uptime_seconds Process uptime\n")
-	b.WriteString("# TYPE webx_uptime_seconds gauge\n")
-	b.WriteString("webx_uptime_seconds " + itoa64(int64(time.Since(m.started).Seconds())) + "\n")
-	_, _ = w.Write([]byte(b.String()))
-}
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
-func itoa64(n int64) string {
-	if n == 0 {
-		return "0"
+// Close finishes the gzip stream and recycles the compressor.
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		gzipPool.Put(g.gz)
+		g.gz = nil
 	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }
 
 // ── wrappers ────────────────────────────────────────────────────────────
+
+// statusWriter captures the response code for metering/audit.
+// Flush/Unwrap forward to the underlying writer so SSE (and anything else
+// streaming through ResponseController) keeps working through the wrap.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // recoverGuard turns a handler panic into a controlled 500 carrying the
 // request id — one bad page must never take the server down.

@@ -7,7 +7,24 @@ export const REPO_URL = 'https://github.com/kasyap1234/webx';
 // Starlight docs on Cloudflare Pages — swap to a dedicated domain when
 // one is chosen.
 export const DOCS_URL = 'https://webx-docs.pages.dev/';
-export const INSTALL_CMD = 'go install github.com/kasyap1234/webx/cmd/webx@latest';
+export const INSTALL_CMD = 'brew install kasyap1234/tap/webx';
+export const GO_INSTALL_CMD = 'go install github.com/kasyap1234/webx/cmd/webx@latest';
+
+export interface InstallOption {
+	label: string;
+	cmd: string;
+}
+
+/** Install paths, most convenient first — go install is the fallback. */
+export const INSTALL_OPTIONS: InstallOption[] = [
+	{ label: 'homebrew', cmd: INSTALL_CMD },
+	{
+		label: 'release binary',
+		cmd: `curl -fsSL ${REPO_URL}/releases/latest/download/webx_linux_amd64.tar.gz | tar xz webx`
+	},
+	{ label: 'docker', cmd: 'docker pull ghcr.io/kasyap1234/webx:latest' },
+	{ label: 'go install', cmd: GO_INSTALL_CMD }
+];
 export const VERSION = 'v0.1.0';
 
 /* ---------------- capability spec sheet ---------------- */
@@ -57,8 +74,8 @@ export const CAPABILITIES: Capability[] = [
 	},
 	{
 		cmd: 'mcp',
-		desc: '17-tool mcp server, stdio + sse',
-		flag: '17 tools'
+		desc: 'mcp server — 7 focused tools, stdio + streamable http',
+		flag: '7 tools'
 	}
 ];
 
@@ -152,8 +169,8 @@ export const PRICE_COLS: PriceCol[] = [
 		price: '$0',
 		per: 'forever',
 		tagline: 'for the self-hoster',
-		features: ['all 16 commands', '3 api keys', 'community support', 'self-hosted'],
-		cta: 'go install',
+		features: ['all 33 commands', '3 api keys', 'community support', 'self-hosted'],
+		cta: 'install',
 		href: REPO_URL
 	},
 	{

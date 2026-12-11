@@ -19,56 +19,98 @@ type Chunk struct {
 // prose. Reported as an estimate, never billed as exact.
 func estTokens(s string) int { return (len(s) + 3) / 4 }
 
-var mdHeadingRe = regexp.MustCompile(`(?m)^(#{1,6})\s+(.*\S)\s*$`)
+var mdHeadingRe = regexp.MustCompile(`^(#{1,6})\s+(.*\S)\s*$`)
 
-const chunkTargetChars = 1400 // ~350 tokens — RAG-friendly size
+const (
+	chunkTargetChars = 1400                 // ~350 tokens — RAG-friendly size
+	chunkMaxChars    = chunkTargetChars * 2 // sections longer than this are split
+)
 
 // ChunkMarkdown splits markdown at heading boundaries, carrying a
 // breadcrumb ("A > B > C") for each chunk; oversized sections split
-// further at blank lines. Order is document order.
+// further at paragraph, line or sentence boundaries. Lines inside fenced
+// code are never headings ("# comment" in a shell snippet is code).
+// Order is document order.
 func ChunkMarkdown(md string) []Chunk {
 	var chunks []Chunk
-	var path []string // path[level] = last heading at that depth
+	var path []string // path[level-1] = last heading at that depth
 	var buf strings.Builder
 
 	flush := func() {
 		text := strings.TrimSpace(buf.String())
 		buf.Reset()
-		if text == "" {
-			return
-		}
-		for len(text) > chunkTargetChars*2 {
-			// Split oversized sections at a paragraph break near the target.
-			cut := strings.LastIndex(text[:chunkTargetChars*2], "\n\n")
-			if cut < chunkTargetChars/2 {
-				break
-			}
-			chunks = append(chunks, Chunk{HeadingPath: strings.Join(path, " > "),
-				Text: text[:cut], EstTokens: estTokens(text[:cut])})
-			text = strings.TrimSpace(text[cut:])
-		}
-		if text != "" {
-			chunks = append(chunks, Chunk{HeadingPath: strings.Join(path, " > "),
-				Text: text, EstTokens: estTokens(text)})
+		crumb := strings.Join(path, " > ")
+		for _, part := range splitSection(text) {
+			chunks = append(chunks, Chunk{HeadingPath: crumb, Text: part, EstTokens: estTokens(part)})
 		}
 	}
 
-	for _, line := range strings.Split(md, "\n") {
-		if m := mdHeadingRe.FindStringSubmatch(line); m != nil {
-			flush()
-			level := len(m[1])
-			if len(path) >= level {
-				path = path[:level-1]
+	var fence fenceTracker
+	for line := range linesOf(md) {
+		switch {
+		case fence.step(line):
+		case !fence.in():
+			if m := mdHeadingRe.FindStringSubmatch(line); m != nil {
+				flush()
+				path = pushHeading(path, len(m[1]), m[2])
 			}
-			for len(path) < level-1 {
-				path = append(path, "")
-			}
-			path = append(path, m[2])
-			buf.WriteString(line + "\n")
-			continue
 		}
-		buf.WriteString(line + "\n")
+		writeLine(&buf, line)
 	}
 	flush()
 	return chunks
+}
+
+// pushHeading records a heading at its depth, dropping deeper siblings;
+// skipped levels (h1 → h3) keep an empty slot so depth stays truthful.
+func pushHeading(path []string, level int, title string) []string {
+	path = path[:min(len(path), level-1)]
+	for len(path) < level-1 {
+		path = append(path, "")
+	}
+	return append(path, title)
+}
+
+// splitSection cuts text into pieces of at most chunkMaxChars, preferring
+// the coarsest natural boundary that leaves a reasonably full piece:
+// paragraph break, then line break, then sentence end, then a space; only
+// a single unbroken run falls back to a rune-safe hard cut.
+func splitSection(text string) []string {
+	var parts []string
+	for len(text) > chunkMaxChars {
+		cut := boundaryBefore(text, chunkMaxChars)
+		parts = append(parts, strings.TrimSpace(text[:cut]))
+		text = strings.TrimSpace(text[cut:])
+	}
+	if text != "" {
+		parts = append(parts, text)
+	}
+	return parts
+}
+
+var sentenceEnds = []string{". ", "! ", "? ", "。", "！", "？"}
+
+// boundaryBefore returns the cut offset (<= limit, UTF-8 safe) after the
+// best boundary found in the back half of text[:limit].
+func boundaryBefore(text string, limit int) int {
+	limit = runeFloor(text, limit)
+	window, floor := text[:limit], limit/2
+	for _, sep := range []string{"\n\n", "\n"} {
+		if i := strings.LastIndex(window, sep); i >= floor {
+			return i + len(sep)
+		}
+	}
+	best := -1
+	for _, sep := range sentenceEnds {
+		if i := strings.LastIndex(window, sep); i >= 0 {
+			best = max(best, i+len(sep))
+		}
+	}
+	if best >= floor {
+		return best
+	}
+	if i := strings.LastIndexByte(window, ' '); i >= floor {
+		return i + 1
+	}
+	return limit
 }

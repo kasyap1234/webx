@@ -55,3 +55,46 @@ implementing the `Provider` interface (~20 lines).
 | tavily | extract billed per successful URL (≈1 credit/5 urls basic) |
 
 Numbers in results are **as measured on the day** — re-run before quoting.
+
+## Throughput mode
+
+```bash
+go run ./bench throughput                                # hermetic, c=1,4,16,64
+go run ./bench throughput -concurrency 8,32 -pages 2000 -out tput.json -md tput.md
+go run ./bench throughput -real bench/corpus.txt         # opt-in: real URLs
+go run ./bench throughput -webx-bin ./webx               # skip the auto-build
+```
+
+Measures `webx serve` as a child process at each client concurrency:
+
+- **pages/s** (wall) and **pages/cpu-s** (pages per CPU-second the server
+  actually burned: the honest "per core" number, immune to how many cores
+  the box has).
+- **p50 / p95 / p99** request latency (nearest-rank), failures excluded.
+- **peak RSS** of the server: `ru_maxrss` read from the kernel after exit
+  (bytes on darwin, KiB on linux), so spikes are not missed by sampling.
+  A fresh server per level keeps peaks independent and the cache cold.
+- **md bytes/page** and **~tokens/page** (bytes/4, webx's own heuristic).
+
+Hermetic target: a loopback `httptest`-style server of synthetic ~24 KiB
+article pages (nav, prose, tables, code, scripts, footer), generated
+deterministically; each response must contain its page's marker or it counts
+as an error. The server runs with `WEBX_BLOCK_PRIVATE=0` (to reach loopback)
+and the per-IP rate limiter lifted; `-real` keeps the SSRF guard on.
+
+Caveats: the load generator and corpus server share the machine with the
+server under test, so high-concurrency numbers are a floor. Synthetic prose
+is nearly all content, so output bytes show little extraction shrinkage;
+real pages compress far more (see RESULTS.md). Nightly runs:
+`.github/workflows/bench.yml`, history in `HISTORY.md`.
+
+## Public QA benchmarks
+
+SimpleQA Verified, FreshQA and FRAMES: see `eval/datasets/README.md` and
+`scripts/bench/fetch-datasets.sh`. Score a sample with
+`webx eval --bench eval/datasets/samples/simpleqa-50.jsonl --k 10 --workers 4`.
+With free anonymous providers most questions hit rate limits and return no
+results, so the number measures throttling more than ranking; the one recorded
+run is in `RESULTS.md`. Use a SearXNG backend (`WEBX_SEARXNG_URL`) for a
+meaningful figure. The nightly workflow has not run in CI yet, so
+`HISTORY.md` is empty.

@@ -4,19 +4,19 @@
 # publishes for automation) so every render feature works out of the box:
 #
 #   docker build -f Dockerfile.render -t webx:render .
-#   docker run -p 8080:8080 webx:render
+#   docker run -p 127.0.0.1:8080:8080 webx:render
 #   curl -X POST localhost:8080/scrape -d '{"url":"https://example.com","render":true,"screenshot":true}'
 #
 # Prefer the compose `render` profile for the browserless variant —
 # Chrome runs as its own service with proper shm sizing.
 
-FROM golang:1.25-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /webx ./cmd/webx
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /webxd ./cmd/webxd
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /webx ./cmd/webx
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /webxd ./cmd/webxd
 
 # Chrome download happens in its own stage — the final image doesn't
 # carry curl/unzip just to have fetched a zip once.
@@ -47,11 +47,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=chrome-dl /opt/chrome /opt/chrome
 COPY --from=build /webx /usr/local/bin/webx
 COPY --from=build /webxd /usr/local/bin/webxd
-ENV WEBX_CHROME_BIN=/opt/chrome/chrome
-# Container Chrome can't use the sandbox; the launcher already passes
-# --no-sandbox and --disable-dev-shm-usage.
+# Non-root (UID/GID 65532). State lives under /data; HOME points there so
+# ~/.webx resolves to /data/.webx. A fresh named volume on /data inherits the
+# chown below; bind mounts must be chowned 65532 on the host.
+RUN groupadd -g 65532 webx \
+    && useradd -u 65532 -g webx -d /data -s /usr/sbin/nologin -M webx \
+    && mkdir -p /data && chown 65532:65532 /data
+ENV WEBX_CHROME_BIN=/opt/chrome/chrome \
+    HOME=/data \
+    WEBX_INDEX_DB=/data/index.db
+# The Chrome sandbox needs user namespaces or SYS_ADMIN, neither available to
+# an unprivileged container by default; the launcher passes --no-sandbox and
+# --disable-dev-shm-usage. Isolation comes from the container + non-root user,
+# so only point this image at URLs you would let webx fetch (SSRF guard is on).
+USER 65532:65532
+WORKDIR /data
 VOLUME /data
-ENV WEBX_INDEX_DB=/data/index.db
 EXPOSE 8080
 ENTRYPOINT ["webx"]
 CMD ["serve", "--addr", ":8080"]

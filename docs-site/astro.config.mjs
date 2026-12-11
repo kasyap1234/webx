@@ -6,8 +6,9 @@ import starlightLlmsTxt from 'starlight-llms-txt';
 // https://astro.build/config
 export default defineConfig({
 	// Canonical origin — SITE_URL/BASE_PATH come from the deploy target:
-	// GitHub Pages = kasyap1234.github.io + /webx/docs, custom domain = real host + '/'.
-	site: process.env.SITE_URL || 'https://kasyap1234.github.io',
+	// Default = the Cloudflare Pages deployment (webx-docs.pages.dev, base '/').
+	// A custom domain only needs SITE_URL; a sub-path deploy also sets BASE_PATH.
+	site: process.env.SITE_URL || 'https://webx-docs.pages.dev',
 	base: process.env.BASE_PATH || '/',
 	integrations: [
 		starlight({
@@ -53,7 +54,12 @@ export default defineConfig({
 					items: [
 						{ label: 'Fetch tiers & rendering', slug: 'guides/rendering' },
 						{ label: 'Private index & semantic search', slug: 'guides/private-index' },
-						{ label: 'Agents, MCP & skills', slug: 'guides/agents' },
+						{ label: 'Versioned docs (webx docs)', slug: 'guides/docs-packs' },
+						{ label: 'Highlights & question formats', slug: 'guides/read-formats' },
+						{ label: 'Agents & skills', slug: 'guides/agents' },
+						{ label: 'MCP server', slug: 'guides/mcp' },
+						{ label: 'Security & self-hosting', slug: 'guides/security' },
+						{ label: 'Evaluation & benchmarks', slug: 'guides/benchmarks' },
 						{ label: 'Self-hosting webxd', slug: 'guides/self-hosting' },
 						{ label: 'Licenses & tiers', slug: 'guides/license' },
 					],
@@ -62,6 +68,7 @@ export default defineConfig({
 					label: 'CLI reference',
 					items: [
 						{ label: 'Command map', slug: 'cli' },
+						{ label: 'Conventions & exit codes', slug: 'cli/reference' },
 						{ label: 'Fetch commands', slug: 'cli/fetch' },
 						{ label: 'Search & answer', slug: 'cli/search' },
 						{ label: 'Index & watch', slug: 'cli/indexing' },

@@ -9,7 +9,6 @@ import (
 	"github.com/kasyap1234/webx/web/search"
 	"github.com/spf13/cobra"
 	"net/url"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -45,6 +44,8 @@ var (
 	iGC       bool
 	iOlder    time.Duration
 	iVacuum   bool
+	iStatus   bool
+	iFlush    bool
 )
 
 // dbPath resolves the index file — explicit --db wins, then --collection,
@@ -56,8 +57,23 @@ func dbPath(explicit string) string {
 	return index.PathFor(iColl)
 }
 
+// closeAndFlush is the close for commands that Put pages: it embeds the queue
+// (bounded) first, since Index.Close itself never flushes.
+func closeAndFlush(idx *index.Index) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = idx.FlushAndClose(ctx)
+}
+
 func runIndex(cmd *cobra.Command, args []string) error {
 	dbPath := dbPath(iDB)
+	if iStatus || iFlush {
+		st, err := readIndexStatus(cmd.Context(), dbPath, iFlush)
+		if err != nil {
+			return err
+		}
+		return writeIndexStatus(cmd.OutOrStdout(), st, format == "json")
+	}
 	if iGC {
 		// Retention sweep: drop pages older than --older-than plus their
 		// vectors. Default horizon 90d — explicit because deletion is real.
@@ -84,7 +100,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("index needs a domain (or --gc)")
+		return fmt.Errorf("index needs a domain (or --gc, --status, --flush)")
 	}
 	logf := func(f string, a ...any) { fmt.Fprintf(cmd.ErrOrStderr(), "webx: "+f+"\n", a...) }
 	opts := index.IndexOptions{
@@ -159,7 +175,7 @@ func runSimilar(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 
 	type simRow struct {
 		Score float64 `json:"score"`
@@ -233,7 +249,11 @@ var llmsLimit int
 func runLLMs(cmd *cobra.Command, args []string) error {
 	host := strings.TrimPrefix(strings.TrimPrefix(args[0], "https://"), "http://")
 	host = strings.TrimSuffix(host, "/")
-	idx, err := index.Open(index.PathFor(iColl))
+	path := index.PathFor(iColl)
+	if !index.Exists(path) { // a read-only open cannot create the file
+		return fmt.Errorf("no pages for %s in the index — run webx index %s first", host, host)
+	}
+	idx, err := index.OpenWith(path, index.OpenOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -342,7 +362,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 	old, err := idx.Get(cmd.Context(), args[0])
 	if err != nil {
 		return fmt.Errorf("no indexed version of %s (run webx index first)", args[0])
@@ -417,7 +437,7 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
+	defer closeAndFlush(idx)
 	target := args[0]
 	out := cmd.OutOrStdout()
 
@@ -479,7 +499,7 @@ func runWatch(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(out, "%s  CHANGED  +%d −%d lines\n", ts, a, rm)
 			if wExec != "" {
 				c := exec.Command("sh", "-c", wExec)
-				c.Env = append(os.Environ(),
+				c.Env = append(c.Environ(),
 					"WEBX_CHANGED_URL="+target,
 					fmt.Sprintf("WEBX_ADDED=%d", a),
 					fmt.Sprintf("WEBX_REMOVED=%d", rm))

@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/kasyap1234/webx/web/fetch"
+	"github.com/kasyap1234/webx/web/index"
 	"github.com/kasyap1234/webx/web/search"
 	"gopkg.in/yaml.v3"
 )
@@ -55,7 +56,11 @@ type Report struct {
 	ProviderErrs map[string]int      `json:"provider_errs,omitempty"` // per-provider failure count — quota burn is data
 	ByKind       map[string]KindStat `json:"by_kind"`                 // per QueryKind breakdown
 	ByProvider   map[string]int      `json:"by_provider"`             // providers whose result got the hit
-	Results      []CaseResult        `json:"results"`
+	// Splits scores the deterministic train / held-out partition separately
+	// (see SplitOf). Headline numbers over the whole set are optimistic once
+	// weights are tuned on "train"; "heldout" is the honest one.
+	Splits  map[Split]SplitStat `json:"splits,omitempty"`
+	Results []CaseResult        `json:"results"`
 }
 
 // KindStat tracks hit-rate/MRR within one query shape.
@@ -253,8 +258,16 @@ func Run(ctx context.Context, s Set, num int, providers []string, workers int, l
 
 	providersOK := map[string]bool{}
 	kindAgg := map[string]*KindStat{}
+	splitAgg := map[Split]SplitStat{}
 	for i, o := range outcomes {
 		rep.Results = append(rep.Results, o.cr)
+		sp := splitAgg[SplitOf(s.Queries[i].Query)]
+		sp.Queries++
+		if o.cr.Hit {
+			sp.HitRate++
+			sp.MRR += 1.0 / float64(o.cr.BestRank)
+		}
+		splitAgg[SplitOf(s.Queries[i].Query)] = sp
 		kindName := search.Classify(s.Queries[i].Query).String()
 		ks, ok := kindAgg[kindName]
 		if !ok {
@@ -292,6 +305,14 @@ func Run(ctx context.Context, s Set, num int, providers []string, workers int, l
 		rep.ProviderOK = append(rep.ProviderOK, p)
 	}
 	sort.Strings(rep.ProviderOK)
+	rep.Splits = make(map[Split]SplitStat, len(splitAgg))
+	for name, sp := range splitAgg {
+		if sp.Queries > 0 {
+			sp.HitRate /= float64(sp.Queries)
+			sp.MRR /= float64(sp.Queries)
+		}
+		rep.Splits[name] = sp
+	}
 	for name, ks := range kindAgg {
 		if ks.Queries > 0 {
 			ks.HitRate /= float64(ks.Queries)
@@ -348,6 +369,14 @@ func (r *Report) Text() string {
 		fmt.Fprintf(&b, "hit rate: %.0f%%   MRR: %.3f   providers contributing: %s\n",
 			r.HitRate*100, r.MRR, strings.Join(r.ProviderOK, ", "))
 	}
+	if len(r.Splits) > 0 {
+		fmt.Fprintf(&b, "\nsplits (hash of query; tune on train, report heldout):\n")
+		for _, sp := range []Split{SplitTrain, SplitHeldOut} {
+			if s, ok := r.Splits[sp]; ok {
+				fmt.Fprintf(&b, "  %-8s %4d queries  hit %.0f%%  mrr %.3f\n", sp, s.Queries, s.HitRate*100, s.MRR)
+			}
+		}
+	}
 	if len(r.ByKind) > 0 {
 		kinds := make([]string, 0, len(r.ByKind))
 		for k := range r.ByKind {
@@ -394,9 +423,10 @@ func (r *Report) Text() string {
 	return b.String()
 }
 
+// truncate shortens s to n bytes at most (ellipsis included), never splitting a rune.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return index.TruncateUTF8(s, n-len("…")) + "…"
 }

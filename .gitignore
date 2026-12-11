@@ -23,3 +23,7 @@ sdk/python/build/
 sdk/python/dist/
 *.egg-info/
 __pycache__/
+
+# wrangler local state (account metadata)
+.wrangler/
+workers/webxl/.wrangler/

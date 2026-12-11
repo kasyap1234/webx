@@ -1,0 +1,15 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tokio = "1"
+local = { path = "../local" }
+rename = { package = "real-crate", version = "0.3.1" }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

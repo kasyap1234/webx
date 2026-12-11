@@ -30,9 +30,18 @@ quality improves with a local SearXNG (`docker compose up`) and
 ## Testing
 
 ```bash
-go test ./...        # unit tests — no network
+go test -race ./...  # unit tests — no network; CI runs with -race
 go vet ./...
 gofmt -l .           # must be empty
+golangci-lint run    # config in .golangci.yml; CI gates new findings only
+```
+
+SDKs and the license worker have their own dependency-free suites:
+
+```bash
+(cd sdk/python && python3 -m unittest)
+(cd sdk/javascript && npm test)
+(cd workers/webxl && npm test)
 ```
 
 Write tests against `httptest` servers — no live-network tests in the suite.
